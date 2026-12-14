@@ -362,7 +362,7 @@ fn configure_app_actions(cx: &mut App) {
         KeyBinding::new("cmd-alt-f", FindReplace, None),
         KeyBinding::new("cmd-g", FindNext, None),
         KeyBinding::new("cmd-shift-g", FindPrevious, None),
-        KeyBinding::new("shift-enter", FindPrevious, None),
+        KeyBinding::new("shift-enter", FindPrevious, Some("SearchField")),
         KeyBinding::new("escape", CloseSearch, None),
         KeyBinding::new("cmd-shift-m", ToggleSource, None),
         KeyBinding::new("cmd-shift-o", ToggleOutline, None),

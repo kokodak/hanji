@@ -34,6 +34,13 @@ fn search_fields_route_text_and_replace_all_is_one_undo(cx: &mut TestAppContext)
             TextRange::new(8, 11)
         );
     });
+    cx.simulate_keystrokes("shift-enter");
+    view.update(cx, |view, _| {
+        assert_eq!(
+            view.session.editor().selection().range(),
+            TextRange::new(0, 3)
+        );
+    });
     cx.simulate_keystrokes("tab");
     cx.simulate_input("new");
     cx.dispatch_action(ReplaceAll);
@@ -117,6 +124,27 @@ fn completing_a_fence_then_editing_its_language_reuses_the_empty_line(cx: &mut T
         assert_eq!(
             view.session.editor().source(),
             "Title\n```python\n2**3\n```"
+        );
+    });
+}
+
+#[gpui::test]
+fn navigation_in_the_find_field_does_not_move_the_document_selection(cx: &mut TestAppContext) {
+    let (view, cx) = editor_window(cx, "first\nsecond");
+    cx.simulate_keystrokes("cmd-f");
+    cx.simulate_input("second");
+    cx.simulate_keystrokes("cmd-shift-left cmd-c");
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("second")
+    );
+    cx.simulate_keystrokes("up cmd-down cmd-shift-up");
+    view.update(cx, |view, _| {
+        assert_eq!(
+            view.session.editor().selection().range(),
+            TextRange::new(6, 12)
         );
     });
 }

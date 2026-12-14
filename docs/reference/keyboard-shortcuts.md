@@ -22,7 +22,7 @@ Shortcuts currently wired up in [`apps/hanji/src/main.rs`](../../apps/hanji/src/
 | Find in source | ⌘ F |
 | Find and replace | ⌘ Option F |
 | Next match | ⌘ G or Enter in Find |
-| Previous match | ⌘ Shift G or Shift Enter |
+| Previous match | ⌘ Shift G or Shift Enter in a search field |
 | Switch fields | Tab or Shift Tab |
 | Replace current and advance | Enter in Replace |
 | Close search | Escape |

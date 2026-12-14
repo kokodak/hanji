@@ -57,6 +57,15 @@ impl Field {
         };
         self.select(if extend { s.anchor() } else { offset }, offset, cx);
     }
+    fn move_to_edge(&mut self, end: bool, extend: bool, cx: &mut Context<Self>) {
+        let head = if end { self.editor.len() } else { 0 };
+        let anchor = if extend {
+            self.editor.selection().anchor()
+        } else {
+            head
+        };
+        self.select(anchor, head, cx);
+    }
     fn copy_selection(&self, cx: &mut Context<Self>) {
         if let Some(text) = self.editor.selected_source() {
             cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
@@ -239,12 +248,21 @@ impl Render for Field {
             }))
             .cursor_text()
             .track_focus(&self.focus)
+            .key_context("SearchField")
             .on_mouse_down(MouseButton::Left, cx.listener(Self::click))
             .on_action(cx.listener(|f, _: &SelectAll, w, cx| f.select_all(w, cx)))
-            .on_action(cx.listener(|f, _: &Home, _, cx| f.select(0, 0, cx)))
-            .on_action(
-                cx.listener(|f, _: &End, _, cx| f.select(f.editor.len(), f.editor.len(), cx)),
-            )
+            .on_action(cx.listener(|f, _: &Home, _, cx| f.move_to_edge(false, false, cx)))
+            .on_action(cx.listener(|f, _: &Up, _, cx| f.move_to_edge(false, false, cx)))
+            .on_action(cx.listener(|f, _: &CmdUp, _, cx| f.move_to_edge(false, false, cx)))
+            .on_action(cx.listener(|f, _: &End, _, cx| f.move_to_edge(true, false, cx)))
+            .on_action(cx.listener(|f, _: &Down, _, cx| f.move_to_edge(true, false, cx)))
+            .on_action(cx.listener(|f, _: &CmdDown, _, cx| f.move_to_edge(true, false, cx)))
+            .on_action(cx.listener(|f, _: &ShiftUp, _, cx| f.move_to_edge(false, true, cx)))
+            .on_action(cx.listener(|f, _: &ShiftCmdLeft, _, cx| f.move_to_edge(false, true, cx)))
+            .on_action(cx.listener(|f, _: &ShiftCmdUp, _, cx| f.move_to_edge(false, true, cx)))
+            .on_action(cx.listener(|f, _: &ShiftDown, _, cx| f.move_to_edge(true, true, cx)))
+            .on_action(cx.listener(|f, _: &ShiftCmdRight, _, cx| f.move_to_edge(true, true, cx)))
+            .on_action(cx.listener(|f, _: &ShiftCmdDown, _, cx| f.move_to_edge(true, true, cx)))
             .on_action(cx.listener(|f, _: &Copy, _, cx| f.copy_selection(cx)))
             .on_action(cx.listener(|f, _: &Cut, _, cx| {
                 if !f.editor.selection().range().is_empty() {
@@ -283,8 +301,7 @@ impl Render for Field {
             .on_action(cx.listener(|_, _: &ToggleItalic, _, _| {}))
             .on_action(cx.listener(|_, _: &ToggleCode, _, _| {}))
             .on_action(cx.listener(|_, _: &InsertLink, _, _| {}))
-            .on_action(cx.listener(|_, _: &ShiftUp, _, _| {}))
-            .on_action(cx.listener(|_, _: &ShiftDown, _, _| {}))
+            .on_action(cx.listener(|_, _: &EditCodeLanguage, _, _| {}))
             .child(
                 canvas(
                     |_, _, _| (),
