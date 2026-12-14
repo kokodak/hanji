@@ -586,3 +586,32 @@ fn autosave_waits_for_idle_and_stops_on_external_changes(cx: &mut TestAppContext
     });
     std::fs::remove_file(path).unwrap();
 }
+
+#[gpui::test]
+#[ignore = "Local GPUI performance measurement"]
+fn benchmark_large_document(cx: &mut TestAppContext) {
+    let source =
+        "A short paragraph with **bold** text and [docs](docs.md) to measure viewport rendering.\n"
+            .repeat(12000);
+    let start = Instant::now();
+    let (view, cx) = editor_window(cx, &source);
+    let open = start.elapsed();
+    let start = Instant::now();
+    cx.simulate_keystrokes("right right right left left left");
+    let movement = start.elapsed();
+    let start = Instant::now();
+    cx.simulate_input("x");
+    let edit = start.elapsed();
+    let start = Instant::now();
+    for y in [500., 1200., 2400., 5000., 10000.] {
+        view.update(cx, |v, cx| {
+            v.editor_scroll.set_offset(point(px(0.), px(-y)));
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+    let scroll = start.elapsed();
+    view.update(cx,|v,_|{
+        println!("GPUI bytes={} open={open:?} move6={movement:?} edit={edit:?} scroll5={scroll:?} snapshots={}",source.len(),v.last_lines.len());
+    });
+}
