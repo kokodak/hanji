@@ -1394,6 +1394,12 @@ fn push_text_run(
         RunStyle::Strikethrough(style) => style,
         _ => InlineRunStyle::default(),
     };
+    // GPUI 0.2.2 clips the left edges of macOS system glyphs at display sizes.
+    // Use a fixed face for both the revealed marker and the heading text.
+    #[cfg(target_os = "macos")]
+    if presentation.is_heading {
+        font.family = "Helvetica Neue".into();
+    }
     if presentation.is_heading || presentation.is_table_header || inline.is_strong {
         font.weight = if inline.is_strong {
             FontWeight::BLACK
@@ -2344,6 +2350,27 @@ mod tests {
         assert!(presentation.is_checked_task);
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].color, rgb(0x8f8a82).into());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn heading_uses_the_same_fixed_face_in_preview_and_while_editing() {
+        let document = Document::new("# cocoa **quick**\nbody");
+        let projection = project_document(&document);
+        let line = &projection.lines()[0];
+        let style = TextStyle::default();
+        for selection in [None, Some(TextRange::caret(0)), Some(TextRange::caret(11))] {
+            let segments = line.visible_segments_revealing_source_in(selection);
+            let runs = line_text_runs(&segments, line_presentation(line.kind), &style);
+            assert!(runs.iter().all(|run| run.font.family == "Helvetica Neue"));
+        }
+        let body = &projection.lines()[1];
+        let runs = line_text_runs(
+            &body.visible_segments(),
+            line_presentation(body.kind),
+            &style,
+        );
+        assert_eq!(runs[0].font.family, style.font().family);
     }
 
     #[test]
