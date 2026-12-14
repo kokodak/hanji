@@ -588,6 +588,37 @@ fn autosave_waits_for_idle_and_stops_on_external_changes(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn visible_references_follow_distant_definitions_and_fence_edits(cx: &mut TestAppContext) {
+    let source = format!(
+        "[read][id]\n![art][img]\n{}[id]: one.md\n[img]: https://example.org/image",
+        "Paragraph with **bold** text.\n".repeat(2000)
+    );
+    let (view, cx) = editor_window(cx, &source);
+    view.update_in(cx, |v, w, c| {
+        assert_eq!(v.last_link_hitboxes[0].url, "one.md");
+        assert_eq!(v.last_images.len(), 1);
+        assert!(v.last_lines.len() < 300);
+        let start = source.find("one.md").unwrap();
+        v.replace_range(start..start + 6, "two.md", 0..0, w, c);
+    });
+    cx.run_until_parked();
+    view.update_in(cx, |v, w, c| {
+        assert_eq!(v.last_link_hitboxes[0].url, "two.md");
+        v.replace_range(0..0, "```\n", 0..0, w, c);
+    });
+    cx.run_until_parked();
+    view.update(cx, |v, _| {
+        assert!(v.last_images.is_empty());
+        assert!(v.last_link_hitboxes.is_empty());
+    });
+    cx.simulate_keystrokes("cmd-z");
+    view.update(cx, |v, _| {
+        assert_eq!(v.last_images.len(), 1);
+        assert_eq!(v.last_link_hitboxes[0].url, "two.md");
+    });
+}
+
+#[gpui::test]
 fn caret_movement_reuses_the_layout_of_an_unaffected_row(cx: &mut TestAppContext) {
     let (view, cx) = editor_window(cx, "First\n**Remaining text**");
     let prior = view.update(cx, |v, _| v.last_lines[1].layout.clone());

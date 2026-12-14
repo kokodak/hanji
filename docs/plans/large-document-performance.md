@@ -2,7 +2,7 @@
 
 Status: Proposed
 
-Progress: The initial viewport, projection cache, shared history snapshots, single-edit line indexing, and local benchmarks have landed. The remaining work focuses on invalidation, memory use, and long paragraphs.
+Progress: Viewport rendering, incremental block repair, on-demand inline projection, shared history snapshots, single-edit line indexing, and local benchmarks have landed. The remaining work focuses on invalidation, memory use, and long paragraphs.
 
 Hanji should stay responsive when editing long local Markdown files. Large document work should protect the source-backed WYSIWYG model while avoiding full-document work during ordinary interaction.
 
@@ -12,7 +12,7 @@ The currently implemented pipeline and cache boundary are documented in [Project
 
 ## Remaining Risks
 
-- A text change still requires a full Markdown projection. Large pastes and changes near the start of a document can delay the next frame.
+- Comparing source snapshots and rebuilding row metadata still take time proportional to the document length. Long unclosed fences and comments can force parsing through the end of the document.
 - An edit still copies the current buffer for a new undo state. Grouped history limits retained snapshots, but long editing sessions can consume substantial memory.
 - Prefix sums may need updates for every following row when a measured height changes.
 - A single long source line has to be shaped as a unit.
@@ -167,6 +167,6 @@ Hanji should eventually satisfy these targets on a typical local development mac
 ## Suggested Next Steps
 
 1. Record repeated application measurements for mixed documents and long unbroken lines.
-2. Add change-set driven invalidation and measure how much parsing can be reused safely.
+2. Use transaction ranges to reduce snapshot comparisons and investigate retaining unaffected inline layouts across revisions.
 3. Evaluate edit-based history entries and incremental indexing for batches.
 4. Revisit the text buffer representation only if measurement still points to the core model as the dominant bottleneck.

@@ -304,7 +304,7 @@ impl Element for EditorElement {
         let document = editor.session.editor();
         let selection = document.selection().range();
 
-        let projection = document.cached_projection();
+        let projection = document.projection_index();
         let measured_layout = request_layout.0.borrow();
         let measured_document = measured_layout
             .as_ref()
@@ -312,7 +312,9 @@ impl Element for EditorElement {
         let mut top = measured_document.top;
 
         for (index, measured) in measured_document.lines.iter().enumerate() {
-            let line = &projection.lines()[measured_document.first + index];
+            let line = projection
+                .line(measured_document.first + index)
+                .expect("measured line");
             let presentation = projected_presentation(line);
             let mut visible_segments = line.visible_segments_revealing_source_in(Some(selection));
             if let MarkdownLine::Table { role } = line.kind {
@@ -352,11 +354,9 @@ impl Element for EditorElement {
                 ));
                 let snapshot = lines.last().unwrap();
                 link_hitboxes.extend(link_hitboxes_for_segments(
-                    projection,
+                    line,
                     &visible_segments,
                     snapshot,
-                    line.source,
-                    line.range.start,
                 ));
                 for segment in &visible_segments {
                     if segment.kind == ProjectedSegmentKind::CodeContent {
@@ -486,11 +486,9 @@ impl Element for EditorElement {
             }
             code_backgrounds.extend(code_background_quads(&visible_segments, &line_snapshot));
             link_hitboxes.extend(link_hitboxes_for_segments(
-                projection,
+                line,
                 &visible_segments,
                 &line_snapshot,
-                line.source,
-                line.range.start,
             ));
             lines.push(line_snapshot);
         }
@@ -668,12 +666,11 @@ fn measure_document(
     let document = editor.session.editor();
     let selection = document.selection().range();
     let text_style = window.text_style();
-    let projection = document.cached_projection();
+    let projection = document.projection_index();
     let mut cache = editor.layout_cache.borrow_mut();
     cache.prepare(
-        projection.lines(),
+        document,
         editor.session.revision(),
-        document.source_mode(),
         container_width,
         &text_style,
     );
@@ -691,7 +688,7 @@ fn measure_document(
         text_style: &text_style,
         table: TableAlignment::default(),
     };
-    for (index, line) in projection.lines().iter().enumerate().skip(first) {
+    for index in first..projection.line_count() {
         if cache.reveal == Some(index) {
             bottom = bottom.max(y + 1.5 * span);
         }
@@ -708,6 +705,7 @@ fn measure_document(
         if y >= bottom && through.is_none_or(|target| index > target) {
             break;
         }
+        let line = projection.line(index).expect("indexed row");
         let row = cache
             .lookup(index, line, selection)
             .unwrap_or_else(|| Rc::new(measure_line(&mut pass, line, selection, window)));
@@ -748,7 +746,7 @@ fn measure_line(
 ) -> MeasuredLineLayout {
     let editor = pass.editor;
     let document = editor.session.editor();
-    let projection = document.cached_projection();
+    let projection = document.projection_index();
     let mut visible_segments = line.visible_segments_revealing_source_in(Some(selection));
     if let Some(range) = line.table_range() {
         pass.table.update(document, range);
@@ -792,7 +790,9 @@ fn measure_line(
         }
     ) && let Some(block) = line.code_block_range
         && let Ok(index) = document.line_index_at_offset(block.start)
-        && let Some(range) = projection.lines()[index].language_range()
+        && let Some(range) = projection
+            .line(index)
+            .and_then(ProjectedLine::language_range)
         && let Some(lang) = crate::syntax::language(&document.source()[range.start..range.end])
     {
         crate::syntax::highlight(line.source, lang, &mut runs);
@@ -886,7 +886,10 @@ impl TableAlignment {
         let header = document
             .line_index_at_offset(range.start)
             .expect("valid projected table");
-        let delimiter = &document.cached_projection().lines()[header + 1];
+        let delimiter = document
+            .projection_index()
+            .line(header + 1)
+            .expect("indexed delimiter");
         self.columns
             .extend(delimiter.table_cells().iter().map(|cell| {
                 let marker = &document.source()[cell.content_range.start..cell.content_range.end];
@@ -1859,11 +1862,9 @@ fn code_block_background_quad(bounds: Bounds<Pixels>) -> PaintQuad {
 }
 
 fn link_hitboxes_for_segments(
-    projection: &hanji_markdown::MarkdownProjection<'_>,
+    projected: &ProjectedLine<'_>,
     segments: &[ProjectedVisibleSegment<'_>],
     line: &LineSnapshot,
-    line_source: &str,
-    line_start: usize,
 ) -> Vec<LinkHitbox> {
     let mut hitboxes = Vec::new();
 
@@ -1872,10 +1873,14 @@ fn link_hitboxes_for_segments(
             continue;
         }
 
-        let Some(url) = projection
+        let Some(url) = projected
             .reference_destination(segment.source_range.start)
             .or_else(|| {
-                link_destination_from_source(line_source, line_start, segment.source_outer_range)
+                link_destination_from_source(
+                    projected.source,
+                    projected.range.start,
+                    segment.source_outer_range,
+                )
             })
         else {
             continue;

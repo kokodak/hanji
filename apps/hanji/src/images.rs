@@ -95,19 +95,14 @@ fn preview_path(document: &Path, destination: &str) -> Option<PathBuf> {
 
 fn sources(session: &DocumentSession, cache: &RemoteImages) -> Vec<(usize, Source)> {
     let doc = session.editor();
-    if doc.source_mode() || !doc.source().contains("![") {
-        return Vec::new();
-    }
-    let projection = doc.cached_projection();
-    projection
-        .lines()
-        .iter()
-        .flat_map(|l| &l.inlines)
-        .filter_map(|inline| {
+    doc.projection_index()
+        .image_lines()
+        .flat_map(|line| line.inlines.iter().map(move |inline| (line, inline)))
+        .filter_map(|(line, inline)| {
             let MarkdownInline::Image { markers } = inline.kind else {
                 return None;
             };
-            let url = projection
+            let url = line
                 .reference_destination(inline.content_range.start)
                 .unwrap_or(&doc.source()[markers.destination.start..markers.destination.end]);
             let source = if let Some(url) = remote::destination(url) {

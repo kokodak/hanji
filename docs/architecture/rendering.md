@@ -8,14 +8,21 @@ Hanji separates semantic projection from pixel rendering. `hanji-markdown` decid
 
 ```text
 UTF-8 Markdown source
-    -> hanji-markdown::MarkdownProjection
+    -> hanji-markdown::MarkdownIndex
+    -> requested ProjectedLine values
     -> GPUI document measurement
     -> request_layout
     -> prepaint snapshots and hitboxes
     -> paint
 ```
 
-`Editor::cached_projection()` shares a projection across image discovery, layout, hit testing, and painting. Its snapshot shares immutable source bytes with the editor and holds no undo history. A text edit or source mode switch invalidates it. A selection change reuses the projection and updates which markers are visible. The projection contains line classification, source ranges, visible segments, inline styles, Markdown marker ranges, links, tasks, and table cells.
+`Editor::projection_index()` shares an immutable text snapshot across image discovery, layout, hit testing, and painting. The snapshot holds no undo history. The [block index](../../crates/hanji-markdown/src/projection/blocks.rs) records relative row positions within tables, fences, and comments. The [line cache](../../crates/hanji-markdown/src/projection/index.rs) parses inline syntax when a row is first requested. A selection change reuses those results. A mode switch discards the current index.
+
+## Changes to the source
+
+The editor compares matching source lines at the start and end of successive snapshots. Parsing starts at the block containing the preceding line because a table can consume a new row or acquire a delimiter. Parsing stops at the first common block boundary in the unchanged suffix. Removing a closing fence or comment can extend the affected region to the end of the file.
+
+New source ranges and reference destinations always borrow from the current snapshot. Rebuilding the definition map in source order keeps the first definition authoritative and permits forward references. A change to a distant definition therefore updates visible links and images. `Editor::cached_projection()` materializes all lines only when requested.
 
 ## Projection Responsibilities
 
@@ -50,7 +57,7 @@ The [viewport cache](../../apps/hanji/src/renderer/viewport.rs) keeps cumulative
 
 The cache retains shaped lines only around the viewport. It drops them when the document revision, source mode, text style, or wrap width changes. Moving a selection invalidates intersecting rows and affected code blocks. Image rows are measured again so loading and live resizing stay visible. Prepaint builds snapshots and hitboxes for the measured range. Navigation to a distant caret requests the target row and refines the scroll position with measured bounds.
 
-A new text revision still requires a full Markdown projection. Image discovery can scan the full projection. A single very long paragraph is measured as one source line.
+Height estimates use block kinds and source lengths. Image discovery consults candidate rows across the document, including images outside the viewport. Snapshot comparison, copying row metadata, and rebuilding the definition and image indexes can still scale with document length. A single very long paragraph is measured as one source line.
 
 ## Image Previews
 

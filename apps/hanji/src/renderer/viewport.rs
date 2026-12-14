@@ -30,12 +30,12 @@ impl LayoutCache {
 
     pub(super) fn prepare(
         &mut self,
-        lines: &[ProjectedLine<'_>],
+        document: &hanji_editor::Editor,
         revision: u64,
-        source_mode: bool,
         width: Pixels,
         style: &TextStyle,
     ) {
+        let source_mode = document.source_mode();
         let reflow = self.width != width
             || self.source_mode != source_mode
             || self.style.as_ref() != Some(style);
@@ -51,10 +51,13 @@ impl LayoutCache {
             self.rows.clear();
             // Old heights are useful estimates across edits. Only visible rows
             // are authoritative, even after a large paste or a deletion.
-            self.offsets.truncate(lines.len() + 1);
+            self.offsets.truncate(document.line_count() + 1);
             let mut top = self.height();
-            for line in &lines[self.offsets.len() - 1..] {
-                top += estimated_height(line, f32::from(width));
+            let index = document.projection_index();
+            for i in self.offsets.len() - 1..document.line_count() {
+                let kind = index.line_kind(i).expect("indexed row");
+                let len = document.line_range(i).expect("source row").len();
+                top += estimated_height(kind, len, f32::from(width));
                 self.offsets.push(top);
             }
         }
@@ -141,15 +144,15 @@ impl LayoutCache {
     }
 }
 
-fn estimated_height(line: &ProjectedLine<'_>, width: f32) -> f32 {
-    match line.kind {
+fn estimated_height(kind: MarkdownLine, len: usize, width: f32) -> f32 {
+    match kind {
         MarkdownLine::Table {
             role: MarkdownTableLine::Delimiter,
         } => 0.,
         MarkdownLine::Table { .. } => TABLE_MIN_ROW_HEIGHT,
         _ => {
-            let style = line_presentation(line.kind);
-            let rows = (line.source.len() as f32 * style.font_size * 0.55 / width.max(1.)).ceil();
+            let style = line_presentation(kind);
+            let rows = (len as f32 * style.font_size * 0.55 / width.max(1.)).ceil();
             style.line_height * rows.max(1.)
         }
     }
