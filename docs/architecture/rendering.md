@@ -46,7 +46,7 @@ The app may read `hanji-markdown` projection types directly for rendering. This 
 
 ## Local Images
 
-Image spans retain their label and destination ranges. The desktop app loads only relative file paths through a background GPUI asset. It decodes a still preview for local images up to 32 MiB and 20 million pixels, with each dimension at most 8192. The preview adds measured height below the label and maps clicks back to the source. Active spans and source mode expose literal syntax. Remote URLs stay offline.
+Image spans retain their label and destination ranges. The desktop app loads only relative file paths through a background GPUI asset. It decodes a still preview for local images up to 32 MiB and 20 million pixels, with each dimension at most 8192. The preview adds measured height below the label and maps clicks back to the source. Active spans expose literal syntax without removing the preview. Source mode suppresses the preview. Remote URLs stay offline.
 
 ## Derived State Rule
 

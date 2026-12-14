@@ -65,7 +65,6 @@ fn sources(session: &DocumentSession) -> Vec<(usize, PathBuf)> {
     if doc.source_mode() || !doc.source().contains("![") {
         return Vec::new();
     }
-    let selection = doc.selection().range();
     doc.projection()
         .lines()
         .iter()
@@ -75,11 +74,6 @@ fn sources(session: &DocumentSession) -> Vec<(usize, PathBuf)> {
                 return None;
             };
             let r = inline.source_range;
-            if selection.is_empty() && (r.start..=r.end).contains(&selection.start)
-                || selection.start < r.end && selection.end > r.start
-            {
-                return None;
-            }
             let path = preview_path(
                 session.path(),
                 &doc.source()[markers.destination.start..markers.destination.end],
@@ -253,15 +247,22 @@ mod tests {
     }
 
     #[test]
-    fn preview_uses_only_relative_local_files_outside_the_active_range() {
+    fn preview_stays_visible_during_edits_and_disappears_in_source_mode() {
         let mut s = DocumentSession::new(
             "/notes/page.md",
             "Text ![a](./one%20two.png) ![](https://example.com/a.png)",
         );
         assert_eq!(sources(&s), vec![(5, PathBuf::from("/notes/one two.png"))]);
-        s.set_selection(TextSelection::caret(6)).unwrap();
-        assert!(sources(&s).is_empty());
-        s.set_selection(TextSelection::caret(0)).unwrap();
+        let expected = sources(&s);
+        for selection in [
+            TextSelection::caret(5),
+            TextSelection::caret(6),
+            TextSelection::caret(s.editor().source().find(')').unwrap() + 1),
+            TextSelection::new(0, s.editor().len()),
+        ] {
+            s.set_selection(selection).unwrap();
+            assert_eq!(sources(&s), expected);
+        }
         s.set_source_mode(true);
         assert!(sources(&s).is_empty());
         for invalid in ["file:///bad.jpg", "//remote/a.jpg", "/tmp/a.jpg", "bad.md"] {

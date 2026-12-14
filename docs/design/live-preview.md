@@ -40,6 +40,7 @@ This makes edge clicks select the Markdown span boundary while interior editing 
 
 - Emphasis, strong, strong-emphasis, and strikethrough hide exact recognized delimiters and compose their styles over supported children.
 - Inline code treats its content literally and has precedence over Markdown-looking text inside it.
+- An image preview stays visible below its source line while the label or destination is being edited. Source mode hides all image previews.
 - Inline links hide brackets and destinations while showing a styled label; activation reveals the full source.
 - Autolinks hide angle brackets while keeping the URL visible.
 - Raw URLs add link presentation without inserting or hiding source.

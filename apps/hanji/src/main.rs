@@ -2015,7 +2015,7 @@ impl Hanji {
         if let Some((_, offset)) = self
             .last_images
             .iter()
-            .find(|(bounds, _)| position.y >= bounds.top() && position.y <= bounds.bottom())
+            .find(|(bounds, _)| bounds_contains_point(*bounds, position))
         {
             return *offset;
         }
