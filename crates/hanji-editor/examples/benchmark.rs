@@ -27,7 +27,7 @@ fn main() {
             black_box(target.replace_text(TextInput::literal(&source)).unwrap());
         });
         report("projection", || {
-            black_box(editor.projection());
+            black_box(editor.projection().lines());
         });
         let pos = editor.len() / 2;
         report("move", || {
@@ -38,6 +38,21 @@ fn main() {
         report("edit + undo", || {
             editor.replace_text(TextInput::typing("x")).unwrap();
             black_box(editor.execute(Command::Undo).unwrap());
+        });
+
+        let middle = editor.line_count() / 2;
+        let pos = editor.line_range(middle).unwrap().start + 5;
+        editor.set_selection(TextSelection::caret(pos)).unwrap();
+        let read_window = |editor: &Editor| {
+            let projection = editor.cached_projection();
+            for index in middle - 50..middle + 50 {
+                black_box(projection.line(index).unwrap());
+            }
+        };
+        read_window(&editor);
+        report("type + project 100 lines", || {
+            editor.replace_text(TextInput::typing("x")).unwrap();
+            read_window(&editor);
         });
     }
 }

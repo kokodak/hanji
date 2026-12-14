@@ -10,7 +10,7 @@ This plan supports [Large Document Performance](large-document-performance.md). 
 
 ## Repeatable Local Checks
 
-Use `cargo run --locked --offline --release -p hanji-editor --example benchmark` to measure paste, projection, ten caret moves, and an edit with undo. It reports medians and maxima across eleven samples with deterministic 1 and 5 MiB inputs.
+Use `cargo run --locked --offline --release -p hanji-editor --example benchmark` to measure paste, a complete projection, ten caret moves, an edit with undo, and typing with a warm viewport. The viewport scenario inserts one character near the middle and reads the surrounding 100 projected lines after each edit. It excludes font shaping and painting. It reports medians and maxima across eleven samples with deterministic 1 and 5 MiB inputs.
 
 Use `cargo test --locked --offline -p hanji benchmark_large_document -- --ignored --nocapture` for a separate GPUI test-window measurement on 12,000 lines. It reports opening, six horizontal moves, a typed character, five scroll updates, and retained line snapshots. Compare the same profile and machine across revisions. This exercises GPUI's test platform, without Metal or display timing.
 

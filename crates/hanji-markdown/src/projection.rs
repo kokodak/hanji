@@ -17,6 +17,11 @@ impl<'a> MarkdownProjection<'a> {
         self.references.get(&label_start).copied()
     }
 
+    /// Read a single source line for a viewport or editing command.
+    pub fn line(&self, index: usize) -> Option<&ProjectedLine<'a>> {
+        self.lines.get(index)
+    }
+
     pub fn lines(&self) -> &[ProjectedLine<'a>] {
         &self.lines
     }
