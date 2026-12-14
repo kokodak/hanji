@@ -133,6 +133,40 @@ pub fn read_markdown(path: impl AsRef<Path>) -> io::Result<String> {
     fs::read_to_string(path)
 }
 
+/// Create a unique sibling asset without replacing existing files.
+pub fn store_image(document: &Path, extension: &str, bytes: &[u8]) -> io::Result<PathBuf> {
+    if !matches!(extension, "png" | "jpg" | "gif" | "webp" | "bmp" | "tiff") {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Unsupported image type.",
+        ));
+    }
+    let parent = document.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let directory = parent.join("assets");
+    match fs::create_dir(&directory) {
+        Ok(()) => {}
+        Err(e)
+            if e.kind() == io::ErrorKind::AlreadyExists
+                && directory.symlink_metadata()?.is_dir() => {}
+        Err(e) => return Err(e),
+    }
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let relative = PathBuf::from("assets").join(format!("image-{timestamp}.{extension}"));
+    let path = parent.join(&relative);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)?;
+    if let Err(error) = file.write_all(bytes).and_then(|_| file.sync_all()) {
+        let _ = fs::remove_file(path);
+        return Err(error);
+    }
+    Ok(relative)
+}
+
 pub fn write_markdown(path: impl AsRef<Path>, text: &str) -> io::Result<()> {
     write_atomic(path, text.as_bytes())
 }
@@ -199,6 +233,19 @@ fn sync_directory(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn imported_images_are_distinct_sibling_files() {
+        let dir = TestDirectory::new("assets");
+        let doc = dir.path().join("notes.md");
+        let first = store_image(&doc, "png", b"first").unwrap();
+        let next = store_image(&doc, "png", b"next").unwrap();
+        assert_ne!(first, next);
+        assert!(first.starts_with("assets"));
+        assert_eq!(fs::read(dir.path().join(first)).unwrap(), b"first");
+        assert!(store_image(&doc, "../other", b"").is_err());
+        assert!(!doc.exists());
+    }
 
     #[test]
     fn reads_and_writes_markdown() {

@@ -43,6 +43,10 @@ Saving performs these steps.
 
 On failure, the temporary file is removed when possible and the session keeps its previous path and saved baseline. `save_as` updates the active path only after a successful write.
 
+## Image Imports
+
+Pasting raster image data or dropping raster files creates new files in `assets/` beside a named document. Imports use unique names and leave the original files untouched. Undo removes the Markdown insertion only. Files remain available for redo and for other references. Save As copies only the Markdown source.
+
 ## Boundaries
 
 - File dialogs and unsaved-change prompts belong to `apps/hanji`.

@@ -925,13 +925,18 @@ impl Hanji {
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+        let Some(item) = cx.read_from_clipboard() else {
             return;
         };
-        if text.is_empty() {
+        let Some(text) = item.text().filter(|s| !s.is_empty()) else {
+            if let Some(image) = item.entries().iter().find_map(|entry| match entry {
+                gpui::ClipboardEntry::Image(image) => Some(image),
+                _ => None,
+            }) {
+                self.paste_image(&image.bytes, window, cx);
+            }
             return;
-        }
-
+        };
         let range = self.snap_table_caret_range(self.selected_range());
         self.marked_range = None;
         self.apply_text_input(
@@ -2758,6 +2763,7 @@ impl Render for Hanji {
                     .text_size(px(FONT_SIZE))
                     .font_family("Menlo")
                     .cursor(editor_cursor)
+                    .on_drop(cx.listener(Self::drop_images))
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
                     .on_mouse_move(cx.listener(Self::on_mouse_move))
                     .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))

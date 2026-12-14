@@ -128,9 +128,126 @@ impl Preview {
     }
 }
 
+fn import_image(document: &Path, bytes: &[u8]) -> Result<String, String> {
+    if is_scratch_document_path(document) {
+        return Err("Save this document before adding images.".into());
+    }
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err("Image exceeds 32 MiB.".into());
+    }
+    use image::ImageFormat::*;
+    let extension = match image::guess_format(bytes) {
+        Ok(Png) => "png",
+        Ok(Jpeg) => "jpg",
+        Ok(WebP) => "webp",
+        Ok(Gif) => "gif",
+        Ok(Bmp) => "bmp",
+        Ok(Tiff) => "tiff",
+        _ => return Err("Unsupported image type.".into()),
+    };
+    let (width, height) = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| e.to_string())?
+        .into_dimensions()
+        .map_err(|_| "Invalid image.".to_string())?;
+    if width > 8192 || height > 8192 || u64::from(width) * u64::from(height) > MAX_PIXELS {
+        return Err("Image dimensions are too large.".into());
+    }
+    let path = hanji_storage::store_image(document, extension, bytes)
+        .map_err(|e| format!("Could not save image: {e}"))?;
+    Ok(format!(
+        "![Image]({})",
+        path.to_string_lossy().replace('\\', "/")
+    ))
+}
+
+impl Hanji {
+    pub(super) fn paste_image(
+        &mut self,
+        bytes: &[u8],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let range = self.snap_table_caret_range(self.selected_range());
+        match import_image(self.session.path(), bytes) {
+            Ok(markdown) => {
+                self.marked_range = None;
+                self.apply_text_input(
+                    TextInput::literal(markdown).replacing(TextRange::new(range.start, range.end)),
+                    "Could not insert image.",
+                    window,
+                    cx,
+                );
+            }
+            Err(message) => {
+                self.status_message = Some(message);
+                cx.notify();
+            }
+        }
+    }
+
+    pub(super) fn drop_images(
+        &mut self,
+        files: &gpui::ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let offset = self.index_for_mouse_position(window.mouse_position());
+        let range = self.snap_table_caret_range(offset..offset);
+        let mut images = Vec::new();
+        let mut failure = None;
+        for path in files.paths() {
+            let result = fs::metadata(path)
+                .ok()
+                .filter(|m| m.is_file() && m.len() <= MAX_BYTES)
+                .and_then(|_| fs::read(path).ok())
+                .ok_or_else(|| "Choose an image up to 32 MiB.".to_string())
+                .and_then(|data| import_image(self.session.path(), &data));
+            match result {
+                Ok(image) => images.push(image),
+                Err(error) => failure = Some(error),
+            }
+        }
+        if !images.is_empty() {
+            window.focus(&self.focus_handle);
+            self.marked_range = None;
+            self.apply_text_input(
+                TextInput::literal(images.join("\n")).replacing(TextRange::caret(range.start)),
+                "Could not insert images.",
+                window,
+                cx,
+            );
+        }
+        if let Some(error) = failure {
+            self.status_message = Some(error);
+            cx.notify();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_import_requires_a_document_and_valid_raster_data() {
+        let doc = new_scratch_session();
+        assert!(import_image(doc.path(), b"").unwrap_err().contains("Save"));
+        let root = env::temp_dir().join(format!("hanji-import-{}", process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("notes.md");
+        assert!(import_image(&path, b"plain text").is_err());
+        assert!(!root.join("assets").exists());
+        let bytes = include_bytes!("../../../site/assets/hanji-icon.png");
+        let markdown = import_image(&path, bytes).unwrap();
+        let mut session = DocumentSession::new(&path, format!("Text {markdown}"));
+        session.set_selection(TextSelection::caret(0)).unwrap();
+        let saved = &sources(&session)[0].1;
+        assert_eq!(fs::read(saved).unwrap(), bytes.as_slice());
+        fs::remove_file(saved).unwrap();
+        fs::remove_dir(root.join("assets")).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
 
     #[test]
     fn preview_uses_only_relative_local_files_outside_the_active_range() {
