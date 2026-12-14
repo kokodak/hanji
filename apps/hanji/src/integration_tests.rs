@@ -338,6 +338,56 @@ fn resize_only_the_dragged_image_and_undo_once(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn local_image_resize_survives_save_and_reopen(cx: &mut TestAppContext) {
+    use std::fs;
+    let root = env::temp_dir().join(format!("hanji-resize-{}", process::id()));
+    fs::create_dir(&root).unwrap();
+    let doc = root.join("preview.md");
+    let image = root.join("cover.png");
+    let original = include_bytes!("../../../site/assets/og.png");
+    fs::write(&image, original).unwrap();
+    fs::write(&doc, "# Preview\n\n![Cover|420](cover.png)\n\nMore text").unwrap();
+    let (view, cx) = editor_window(cx, "");
+    let open = |view: &mut Hanji, window: &mut Window, cx: &mut Context<Hanji>| {
+        view.replace_session(DocumentSession::open(&doc).unwrap(), window, cx);
+    };
+    view.update_in(cx, open);
+    cx.run_until_parked();
+    // GPUI schedules local asset notifications for the next frame.
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let (handle, before) = view.update(cx, |view, _| {
+        let bounds = view.last_images[0].bounds;
+        assert_eq!(bounds.size.width, px(420.));
+        assert!(bounds.size.height < bounds.size.width);
+        assert_eq!(view.last_lines[2].visible_len, 0);
+        (bounds.bottom_right() - point(px(8.), px(8.)), bounds.size)
+    });
+    cx.simulate_mouse_down(handle, MouseButton::Left, Default::default());
+    let target = handle - point(px(210.), px(0.));
+    cx.simulate_mouse_move(target, MouseButton::Left, Default::default());
+    cx.simulate_mouse_up(target, MouseButton::Left, Default::default());
+    view.update(cx, |view, _| view.session.save().unwrap());
+    assert_eq!(
+        fs::read_to_string(&doc).unwrap(),
+        "# Preview\n\n![Cover|210](cover.png)\n\nMore text"
+    );
+    assert_eq!(fs::read(&image).unwrap(), original.as_slice());
+    view.update_in(cx, open);
+    cx.run_until_parked();
+    view.update(cx, |view, _| {
+        let after = view.last_images[0].bounds.size;
+        assert_eq!(after.width * 2., before.width);
+        assert_eq!(after.height * 2., before.height);
+        assert_eq!(view.last_lines[2].visible_len, 0);
+        assert!(!view.session.is_dirty());
+    });
+    fs::remove_file(image).unwrap();
+    fs::remove_file(doc).unwrap();
+    fs::remove_dir(root).unwrap();
+}
+
+#[gpui::test]
 fn resize_an_existing_width_or_cancel_before_release(cx: &mut TestAppContext) {
     let source = "![|120](https://example.org/a)";
     let (view, cx) = editor_window(cx, source);
