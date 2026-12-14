@@ -205,6 +205,26 @@ impl ProjectedStyleRange {
 }
 
 impl<'a> ProjectedLine<'a> {
+    /// First info-string token, or an insertion point immediately after a bare fence.
+    pub fn language_range(&self) -> Option<TextRange> {
+        if !matches!(
+            self.kind,
+            MarkdownLine::CodeBlock {
+                role: MarkdownCodeBlockLine::OpeningFence
+            }
+        ) {
+            return None;
+        }
+        let end = self.marker_range?.end;
+        let suffix = &self.source[end - self.range.start..];
+        let token = suffix.trim_start();
+        let start = end + suffix.len() - token.len();
+        Some(TextRange::new(
+            start,
+            start + token.find(char::is_whitespace).unwrap_or(token.len()),
+        ))
+    }
+
     pub fn table_range(&self) -> Option<TextRange> {
         self.table.as_ref().map(|table| table.table_range)
     }

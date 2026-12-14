@@ -36,6 +36,7 @@ Search is literal and case-sensitive. Matches wrap at both ends and include hidd
 | Toggle strong | ⌘ B |
 | Toggle italic | ⌘ I |
 | Toggle inline code | ⌘ E |
+| Select fenced code language | ⌘ Shift L |
 | Insert link | ⌘ K |
 
 ## Editing

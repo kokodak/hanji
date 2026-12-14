@@ -9,6 +9,7 @@ mod navigation;
 mod renderer;
 mod session;
 mod snapshot;
+mod syntax;
 mod time_label;
 
 use std::{
@@ -353,6 +354,7 @@ fn configure_app_actions(cx: &mut App) {
         KeyBinding::new("cmd-b", ToggleStrong, None),
         KeyBinding::new("cmd-i", ToggleItalic, None),
         KeyBinding::new("cmd-e", ToggleCode, None),
+        KeyBinding::new("cmd-shift-l", EditCodeLanguage, None),
         KeyBinding::new("cmd-k", InsertLink, None),
         KeyBinding::new("cmd-f", Find, None),
         KeyBinding::new("cmd-alt-f", FindReplace, None),
@@ -427,6 +429,7 @@ actions!(
         ToggleItalic,
         ToggleCode,
         InsertLink,
+        EditCodeLanguage,
         Find,
         FindReplace,
         FindNext,
@@ -984,7 +987,13 @@ impl Hanji {
         match self.session.execute(command) {
             Ok(update) if update.changed() => {
                 self.clear_preferred_vertical_target();
-                self.document_changed(window, cx);
+                if update.text_changed() {
+                    self.document_changed(window, cx);
+                } else {
+                    self.reset_caret_blink();
+                    self.scroll_selection_into_view();
+                    cx.notify();
+                }
                 true
             }
             Ok(_) => false,
@@ -2814,6 +2823,14 @@ impl Render for Hanji {
             .on_action(cx.listener(Self::toggle_strong))
             .on_action(cx.listener(Self::toggle_italic))
             .on_action(cx.listener(Self::toggle_code))
+            .on_action(cx.listener(|editor, _: &EditCodeLanguage, window, cx| {
+                editor.apply_editor_command(
+                    EditorCommand::SelectCodeLanguage,
+                    "Could not select code language.",
+                    window,
+                    cx,
+                );
+            }))
             .on_action(cx.listener(Self::insert_link))
             .on_action(cx.listener(Self::open_find))
             .on_action(cx.listener(Self::open_replace))

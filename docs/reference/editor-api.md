@@ -131,6 +131,7 @@ let replacement = TextInput::typing("Hanji")
 | `ToggleStrong` | Toggle strong formatting. |
 | `ToggleEmphasis` | Toggle emphasis formatting. |
 | `ToggleCode` | Toggle inline code formatting. |
+| `SelectCodeLanguage` | Select the first info token of the current fenced block, or its insertion point. |
 | `InsertLink` | Insert a link or select an existing link destination. |
 | `ToggleTaskAt(offset)` | Toggle the task marker at a source offset. |
 | `Undo` / `Redo` | Move through editor history. |

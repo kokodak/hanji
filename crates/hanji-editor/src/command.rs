@@ -15,6 +15,7 @@ pub enum Command {
     ToggleEmphasis,
     ToggleCode,
     InsertLink,
+    SelectCodeLanguage,
     ToggleTaskAt(usize),
     Undo,
     Redo,

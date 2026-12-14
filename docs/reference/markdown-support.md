@@ -53,6 +53,7 @@ The semantic reveal rules are defined in [Live Preview](../design/live-preview.m
 
 ## Editing Assistance
 
+- Select a fenced block language with ⌘ Shift L. Enter at the end of the opening fence moves into an existing empty first line. The desktop app applies line-local keyword, string, number and comment colors for Rust, JavaScript, TypeScript, Python, Go, JSON, and shell code. Multiline tokens are not tracked.
 - Strong and fenced-code marker completion for unambiguous typing outside literal code. Fenced code preserves indentation on Enter.
 - Selection wrapping with supported marker input.
 - Strong-marker skipping and paired Backspace cleanup.

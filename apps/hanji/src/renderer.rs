@@ -595,6 +595,7 @@ fn measure_document(
     let projection = document.projection();
     let mut height = 0.0;
     let mut lines = Vec::with_capacity(projection.lines().len());
+    let mut language = None;
 
     for line in projection.lines() {
         let presentation = line_presentation(line.kind);
@@ -614,7 +615,19 @@ fn measure_document(
             continue;
         }
         let line_text: SharedString = visible_text_from_segments(&visible_segments).into();
-        let runs = line_text_runs(&visible_segments, presentation, &text_style);
+        let mut runs = line_text_runs(&visible_segments, presentation, &text_style);
+        if let Some(range) = line.language_range() {
+            language = crate::syntax::language(&document.source()[range.start..range.end]);
+        } else if let Some(lang) = language
+            && matches!(
+                line.kind,
+                MarkdownLine::CodeBlock {
+                    role: hanji_markdown::MarkdownCodeBlockLine::Content
+                }
+            )
+        {
+            crate::syntax::highlight(line.source, lang, &mut runs);
+        }
         let content_offset_width = hidden_list_content_offset_width_for_layout(
             line.kind,
             line.source,

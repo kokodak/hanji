@@ -251,6 +251,20 @@ impl Editor {
             Command::InsertLink => {
                 execute_markdown_command(&mut self.document, MarkdownCommand::InsertLink)?;
             }
+            Command::SelectCodeLanguage => {
+                let offset = self.selection.head();
+                let projection = project_document(&self.document);
+                if let Some(language) = projection.lines().iter().find_map(|line| {
+                    let block = line.code_block_range?;
+                    if block.start <= offset && offset <= block.end {
+                        line.language_range()
+                    } else {
+                        None
+                    }
+                }) {
+                    self.document.set_selection(Selection::single(language))?;
+                }
+            }
             Command::ToggleTaskAt(offset) => self.toggle_task_at(offset)?,
             Command::Undo => {
                 self.document.undo();
@@ -472,7 +486,18 @@ impl Editor {
 
         let table_edit = {
             let projection = project_document(&self.document);
-            let line = &projection.lines()[self.document.line_index_at_offset(range.start)?];
+            let index = self.document.line_index_at_offset(range.start)?;
+            let line = &projection.lines()[index];
+            if range.is_empty()
+                && range.start == line.range.end
+                && line.language_range().is_some()
+                && let Some(next) = projection.lines().get(index + 1)
+                && next.source.is_empty()
+            {
+                self.document
+                    .set_selection(Selection::caret(next.range.start))?;
+                return Ok(());
+            }
             if matches!(line.kind, MarkdownLine::CodeBlock { .. }) {
                 let prefix = &self.source()[line.range.start..range.start];
                 let indent = &prefix[..prefix.len() - prefix.trim_start_matches([' ', '\t']).len()];
@@ -724,6 +749,23 @@ mod tests {
             assert_eq!(e.source(), format!("{source}**note**"));
             assert_eq!(e.selection().head(), e.len());
         }
+    }
+
+    #[test]
+    fn code_language_can_be_edited_without_replacing_fences_or_metadata() {
+        let mut e = Editor::new("~~~ rust extra\nlet n = 2;\n~~~");
+        e.set_selection(TextSelection::caret(18)).unwrap();
+        e.execute(Command::SelectCodeLanguage).unwrap();
+        assert_eq!(e.selected_source(), Some("rust"));
+        e.replace_text(TextInput::typing("js")).unwrap();
+        assert_eq!(e.source(), "~~~ js extra\nlet n = 2;\n~~~");
+        let mut e = Editor::new("");
+        e.replace_text(TextInput::typing("```")).unwrap();
+        e.execute(Command::SelectCodeLanguage).unwrap();
+        e.replace_text(TextInput::typing("python")).unwrap();
+        e.execute(Command::InsertNewline).unwrap();
+        assert_eq!(e.source(), "```python\n\n```");
+        assert_eq!(e.selection().head(), "```python\n".len());
     }
 
     #[test]
