@@ -58,7 +58,7 @@ pub fn can_redo(&self) -> bool;
 
 `set_source_mode(bool)` changes presentation and disables implicit Markdown edits without modifying text, history, or selection.
 
-`projection_index` provides per-line access to an immutable snapshot. `line_kind` returns the block classification without parsing inline content. `line` expands a requested row once and `image_lines` visits only potential image rows. `cached_projection` materializes all rows when a command requires a full slice. Use `projection` for an independent full parse.
+`projection_index` provides per-line access to an immutable snapshot. `line_kind` returns the block classification without parsing inline content. `line` and `line_at_offset` expand a requested row once. `image_lines` and `heading_lines` visit only candidate rows. `table_lines` and `table_edit` operate on the table containing the supplied byte offset. `cached_projection` materializes all rows when a command requires a full slice. Use `projection` for an independent full parse.
 
 The borrowed projection is a Rust renderer contract. It is not suitable as a direct JavaScript binding because its data borrows the editor source.
 

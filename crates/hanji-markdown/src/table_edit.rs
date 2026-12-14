@@ -68,7 +68,6 @@ pub fn table_edit(
     offset: usize,
     action: TableAction<'_>,
 ) -> Option<TableChange> {
-    use TableAction::*;
     let current = projection
         .lines()
         .iter()
@@ -79,7 +78,21 @@ pub fn table_edit(
         .iter()
         .filter(|l| l.table_range() == Some(range))
         .collect();
-    let mut row = rows.iter().position(|l| l.range == current.range)?;
+    edit_rows(source, rows, offset, action)
+}
+
+pub(crate) fn edit_rows(
+    source: &str,
+    rows: Vec<&crate::ProjectedLine<'_>>,
+    offset: usize,
+    action: TableAction<'_>,
+) -> Option<TableChange> {
+    use TableAction::*;
+    let mut row = rows
+        .iter()
+        .position(|l| l.range.start <= offset && offset <= l.range.end)?;
+    let current = rows[row];
+    let range = current.table_range()?;
     if row == 1 {
         return None;
     }

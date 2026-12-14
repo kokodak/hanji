@@ -29,6 +29,14 @@ impl Row {
         }
     }
 
+    pub(super) fn table_rows(&self, i: usize) -> Option<std::ops::Range<usize>> {
+        if !matches!(self.block, Block::Table { .. }) {
+            return None;
+        }
+        let start = i - self.offset;
+        Some(start..start + self.count)
+    }
+
     pub(super) fn can_reference(&self) -> bool {
         matches!(self.block, Block::Normal(_))
     }

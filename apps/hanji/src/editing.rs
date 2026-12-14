@@ -54,13 +54,8 @@ pub(crate) fn horizontal_target(
         .ok()
         .flatten()
     };
-    if editor.source_mode() || !editor.source().contains('|') {
-        return candidate();
-    }
-    let projection = editor.cached_projection();
-    let line = projection
-        .lines()
-        .get(editor.line_index_at_offset(origin).ok()?)?;
+    let projection = editor.projection_index();
+    let line = projection.line_at_offset(origin)?;
     let Some(cell) = table_cell_at_offset(line.table_cells(), origin) else {
         return candidate();
     };
@@ -68,16 +63,14 @@ pub(crate) fn horizontal_target(
         return candidate().map(|i| i.clamp(cell.content_range.start, cell.content_range.end));
     }
     let cells = projection
-        .lines()
-        .iter()
+        .table_lines(origin)
         .filter(|l| {
-            l.table_range() == line.table_range()
-                && !matches!(
-                    l.kind,
-                    MarkdownLine::Table {
-                        role: MarkdownTableLine::Delimiter
-                    }
-                )
+            !matches!(
+                l.kind,
+                MarkdownLine::Table {
+                    role: MarkdownTableLine::Delimiter
+                }
+            )
         })
         .flat_map(|l| l.table_cells().iter().copied())
         .collect::<Vec<_>>();

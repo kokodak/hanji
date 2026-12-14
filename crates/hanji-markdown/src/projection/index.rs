@@ -8,15 +8,20 @@ struct Index<'a> {
     rows: Vec<blocks::Row>,
     definitions: HashMap<String, &'a str>,
     images: Vec<usize>,
+    headings: Vec<usize>,
 }
 
 impl<'a> Index<'a> {
     fn new(document: &'a Document, rows: Vec<blocks::Row>) -> Self {
         let mut definitions = HashMap::new();
         let mut images = Vec::new();
+        let mut headings = Vec::new();
         for (i, row) in rows.iter().enumerate() {
             if let Some((key, destination)) = row.definition(document, i) {
                 definitions.entry(key.to_lowercase()).or_insert(destination);
+            }
+            if matches!(row.kind(), MarkdownLine::Heading { .. }) {
+                headings.push(i);
             }
             if row.may_have_image {
                 images.push(i);
@@ -27,6 +32,7 @@ impl<'a> Index<'a> {
             rows,
             definitions,
             images,
+            headings,
         }
     }
 
@@ -158,6 +164,44 @@ impl MarkdownIndex {
         self.snapshot.with_dependent(|_, cache| cache.line(index))
     }
 
+    pub fn heading_lines(&self) -> impl Iterator<Item = &ProjectedLine<'_>> {
+        let rows = self
+            .snapshot
+            .with_dependent(|_, cache| &cache.index.headings);
+        rows.iter().filter_map(|&i| self.line(i))
+    }
+
+    pub fn line_at_offset(&self, offset: usize) -> Option<&ProjectedLine<'_>> {
+        self.line(
+            self.snapshot
+                .borrow_owner()
+                .line_index_at_offset(offset)
+                .ok()?,
+        )
+    }
+
+    /// Include the header and delimiter even if only a body row is visible.
+    pub fn table_lines(&self, offset: usize) -> impl Iterator<Item = &ProjectedLine<'_>> {
+        let rows = self.snapshot.with_dependent(|document, cache| {
+            let i = document.line_index_at_offset(offset).ok()?;
+            cache.index.rows.get(i)?.table_rows(i)
+        });
+        rows.unwrap_or_default().filter_map(|i| self.line(i))
+    }
+
+    pub fn table_edit(
+        &self,
+        offset: usize,
+        action: crate::TableAction<'_>,
+    ) -> Option<crate::TableChange> {
+        crate::table_edit::edit_rows(
+            self.snapshot.borrow_owner().text(),
+            self.table_lines(offset).collect(),
+            offset,
+            action,
+        )
+    }
+
     pub fn image_lines(&self) -> impl Iterator<Item = &ProjectedLine<'_>> {
         let rows = self.snapshot.with_dependent(|_, cache| &cache.index.images);
         rows.iter().filter_map(|&i| self.line(i))
@@ -181,6 +225,27 @@ mod tests {
                 .filter(|cell| cell.get().is_some())
                 .count()
         })
+    }
+
+    #[test]
+    fn table_and_heading_queries_skip_unrelated_rows() {
+        let mut index = MarkdownIndex::new(&Document::new("title"), false);
+        let source = format!(
+            "# Intro\n{}\n| A | B |\n|---|---|\n| 1 | 2 |\n\n| Name |\n|---|\n| x |",
+            "Paragraph with **style**\n".repeat(500)
+        );
+        let document = Document::new(&source);
+        index.update(&document);
+        let from = source.find("1 | 2").unwrap();
+        assert_eq!(index.heading_lines().count(), 1);
+        assert_eq!(expanded(&index), 1);
+        assert_eq!(index.table_lines(from).count(), 3);
+        let Some(crate::TableChange::Caret(to)) = index.table_edit(from, crate::TableAction::Next)
+        else {
+            panic!("expected a table caret move");
+        };
+        assert_eq!(&source[to..to + 1], "2");
+        assert_eq!(expanded(&index), 4);
     }
 
     #[test]

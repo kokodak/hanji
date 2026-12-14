@@ -28,6 +28,7 @@ pub struct Editor {
     document: Document,
     source_mode: bool,
     projection_cache: std::sync::OnceLock<MarkdownIndex>,
+    source_cache: std::sync::OnceLock<MarkdownIndex>,
     group: Option<(TextInputMode, TextRange)>,
     selection: TextSelection,
 }
@@ -38,6 +39,7 @@ impl Editor {
             document: Document::new(source),
             source_mode: false,
             projection_cache: Default::default(),
+            source_cache: Default::default(),
             group: None,
             selection: TextSelection::caret(0),
         }
@@ -114,12 +116,12 @@ impl Editor {
         if self.source_mode {
             return self.source().get(range.start..range.end);
         }
-        let projection = project_document(&self.document);
+        let projection = self.projection_index();
         let mut expanded = range.start..range.end;
         if let Some(cell) = projection
-            .lines()
+            .line_at_offset(range.start)?
+            .table_cells()
             .iter()
-            .flat_map(|line| line.table_cells())
             .find(|cell| {
                 cell.content_range.start == range.start && range.end >= cell.content_range.end
             })
@@ -127,9 +129,9 @@ impl Editor {
             expanded.start = cell.source_outer_range.start;
         }
         if let Some(cell) = projection
-            .lines()
+            .line_at_offset(range.end)?
+            .table_cells()
             .iter()
-            .flat_map(|line| line.table_cells())
             .rev()
             .find(|cell| {
                 cell.content_range.end == range.end && range.start <= cell.content_range.start
@@ -285,15 +287,13 @@ impl Editor {
             }
             Command::SelectCodeLanguage => {
                 let offset = self.selection.head();
-                let projection = project_document(&self.document);
-                if let Some(language) = projection.lines().iter().find_map(|line| {
-                    let block = line.code_block_range?;
-                    if block.start <= offset && offset <= block.end {
-                        line.language_range()
-                    } else {
-                        None
-                    }
-                }) {
+                let projection = self.markdown_index();
+                if let Some(language) = projection
+                    .line_at_offset(offset)
+                    .and_then(|line| line.code_block_range)
+                    .and_then(|block| projection.line_at_offset(block.start))
+                    .and_then(|line| line.language_range())
+                {
                     self.document.set_selection(Selection::single(language))?;
                 }
             }
@@ -338,9 +338,8 @@ impl Editor {
     pub fn outline(&self) -> Vec<Heading> {
         use std::collections::HashSet;
         let mut anchors = HashSet::new();
-        project_document(&self.document)
-            .lines()
-            .iter()
+        self.markdown_index()
+            .heading_lines()
             .filter_map(|line| {
                 let MarkdownLine::Heading { level } = line.kind else {
                     return None;
@@ -379,6 +378,7 @@ impl Editor {
         self.end_undo_group();
         if self.source_mode != enabled {
             self.projection_cache.take();
+            self.source_cache.take();
             self.source_mode = enabled;
         }
     }
@@ -393,8 +393,17 @@ impl Editor {
 
     /// Read individual rows without expanding inline syntax in unrelated paragraphs.
     pub fn projection_index(&self) -> &MarkdownIndex {
+        if self.source_mode {
+            self.source_cache
+                .get_or_init(|| MarkdownIndex::new(&self.document, true))
+        } else {
+            self.markdown_index()
+        }
+    }
+
+    fn markdown_index(&self) -> &MarkdownIndex {
         self.projection_cache
-            .get_or_init(|| MarkdownIndex::new(&self.document, self.source_mode))
+            .get_or_init(|| MarkdownIndex::new(&self.document, false))
     }
 
     /// Materialize the complete snapshot for whole-document commands.
@@ -557,13 +566,13 @@ impl Editor {
 
         let eol = hanji_core::line_ending(self.source());
         let table_edit = {
-            let projection = project_document(&self.document);
+            let projection = self.projection_index();
             let index = self.document.line_index_at_offset(range.start)?;
-            let line = &projection.lines()[index];
+            let line = projection.line(index).ok_or(Error::InvalidRange)?;
             if range.is_empty()
                 && range.start == line.range.end
                 && line.language_range().is_some()
-                && let Some(next) = projection.lines().get(index + 1)
+                && let Some(next) = projection.line(index + 1)
                 && next.source.is_empty()
             {
                 self.document
@@ -614,17 +623,8 @@ impl Editor {
     }
 
     fn table_cell_at_offset(&self, offset: usize) -> Option<hanji_markdown::ProjectedTableCell> {
-        if self.source_mode || !self.source().contains('|') {
-            return None;
-        }
-        let projection = project_document(&self.document);
-        let cells = projection
-            .lines()
-            .iter()
-            .flat_map(|line| line.table_cells().iter().copied())
-            .collect::<Vec<_>>();
-
-        table_cell_at_offset(&cells, offset)
+        let line = self.projection_index().line_at_offset(offset)?;
+        table_cell_at_offset(line.table_cells(), offset)
     }
 
     fn change_list_indent(&mut self, direction: ListIndentDirection) -> Result<(), Error> {
@@ -643,18 +643,11 @@ impl Editor {
     }
 
     fn toggle_task_at(&mut self, offset: usize) -> Result<(), Error> {
-        let marker = {
-            let projection = project_document(&self.document);
-            projection
-                .lines()
-                .iter()
-                .find(|line| {
-                    line.range.start <= offset
-                        && offset <= line.range.end
-                        && matches!(line.kind, MarkdownLine::ListItem { task: Some(_), .. })
-                })
-                .and_then(|line| line.marker_range)
-        };
+        let marker = self
+            .markdown_index()
+            .line_at_offset(offset)
+            .filter(|line| matches!(line.kind, MarkdownLine::ListItem { task: Some(_), .. }))
+            .and_then(|line| line.marker_range);
         let Some(marker) = marker else {
             return Ok(());
         };
@@ -705,8 +698,11 @@ impl Editor {
 
     fn update_since(&mut self, before: State) -> Update {
         let text_changed = !self.document.same_text(&before.source);
-        if text_changed && let Some(index) = self.projection_cache.get_mut() {
-            index.update(&self.document);
+        if text_changed {
+            self.source_cache.take();
+            if let Some(index) = self.projection_cache.get_mut() {
+                index.update(&self.document);
+            }
         }
         Update::new(
             text_changed,

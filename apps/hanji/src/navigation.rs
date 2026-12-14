@@ -41,11 +41,7 @@ impl Hanji {
             return None;
         }
         let range = doc.selection().range();
-        let projection = doc.cached_projection();
-        let line = projection
-            .lines()
-            .iter()
-            .find(|l| l.range.start <= range.start && range.end <= l.range.end)?;
+        let line = doc.projection_index().line_at_offset(range.start)?;
         if !line.inlines.iter().any(|i| {
             matches!(i.kind, hanji_markdown::MarkdownInline::Text)
                 && i.source_range.start <= range.start

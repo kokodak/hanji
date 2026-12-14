@@ -20,7 +20,7 @@ Dependencies point toward more portable and less platform-specific code. A lower
 | Component | Owns | May depend on | Must not own |
 | --- | --- | --- | --- |
 | `hanji-core` | UTF-8 text buffer, ranges, positions, selections, transactions, history, plain-text commands, offset conversion | standard library, Unicode helpers | Markdown syntax, persistence, UI events, rendering |
-| `hanji-markdown` | line classification, inline parsing, projection, source mapping, formatting commands, syntax-aware edit planning | `hanji-core` | editor lifetime, history ownership, files, platform events |
+| `hanji-markdown` | line classification, inline parsing, projection, source mapping, formatting commands, syntax-aware edit planning | `hanji-core`, `self_cell` | editor lifetime, history ownership, files, platform events |
 | `hanji-editor` | portable mutation facade, directional selection, policy coordination, stable outcomes and errors | `hanji-core`, `hanji-markdown` | GPUI, storage, browser APIs, generated bindings |
 | `hanji-storage` | local file I/O, atomic writes, path and saved-state tracking | `hanji-editor` | editing policy, rendering, dialogs |
 | `hanji-plugin-api` | future public plugin contracts | nothing yet | internal convenience types before a contract is designed |
@@ -50,7 +50,7 @@ Modules:
 - `editing`: lists, blockquotes, marker pairs, tasks, table editing, and navigation policy.
 - `table`: table parsing used by projection and editing.
 
-Functions in this crate inspect source and return deterministic plans or transactions. They do not retain document state.
+Editing functions inspect source and return deterministic plans or transactions. The editor owns the lifetime of `MarkdownIndex`. It uses `self_cell` to keep lazy row results tied to a shared read-only source snapshot without retaining undo or redo history.
 
 ## `hanji-editor`
 

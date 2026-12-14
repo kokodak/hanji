@@ -1,5 +1,5 @@
 use super::*;
-use hanji_markdown::{TableChange, table_edit};
+use hanji_markdown::TableChange;
 
 impl Hanji {
     pub(super) fn insert_table(
@@ -50,15 +50,13 @@ impl Hanji {
         cx: &mut Context<Self>,
     ) -> bool {
         let doc = self.session.editor();
-        if doc.source_mode() || !doc.source().contains('|') {
+        if doc.source_mode() {
             return false;
         }
-        let projection = doc.cached_projection();
+        let projection = doc.projection_index();
         let offset = if let Some(s) = self.table_cell_selection {
             let Some(cell) = projection
-                .lines()
-                .iter()
-                .find(|l| l.range.start == s.row_start)
+                .line_at_offset(s.row_start)
                 .and_then(|l| l.table_cells().get(s.column_start))
             else {
                 return false;
@@ -67,7 +65,7 @@ impl Hanji {
         } else {
             doc.selection().head()
         };
-        let Some(change) = table_edit(doc.source(), projection, offset, action) else {
+        let Some(change) = projection.table_edit(offset, action) else {
             return false;
         };
         self.marked_range = None;

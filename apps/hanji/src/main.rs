@@ -208,10 +208,10 @@ impl TableCellSelection {
 }
 
 fn selected_table_cell_source(document: &Editor, selection: TableCellSelection) -> Option<String> {
-    let projection = document.cached_projection();
+    let projection = document.projection_index();
     let mut rows = Vec::new();
 
-    for line in projection.lines() {
+    for line in projection.table_lines(selection.row_start) {
         if line.table_range() != Some(selection.table_range)
             || line.range.start < selection.row_start
             || line.range.start > selection.row_end
@@ -1882,29 +1882,18 @@ impl Hanji {
         range.start..range.end
     }
 
-    fn table_cells(&self) -> Vec<ProjectedTableCell> {
-        if self.session.editor().source_mode() || !self.session.editor().source().contains('|') {
-            return Vec::new();
-        }
-        self.session
-            .editor()
-            .cached_projection()
-            .lines()
-            .iter()
-            .filter(|line| {
-                matches!(
-                    line.kind,
-                    MarkdownLine::Table {
-                        role: MarkdownTableLine::Header | MarkdownTableLine::Body
-                    }
-                )
-            })
-            .flat_map(|line| line.table_cells().iter().copied())
-            .collect()
-    }
-
     fn table_cell_at_offset(&self, offset: usize) -> Option<ProjectedTableCell> {
-        table_cell_at_offset(&self.table_cells(), offset)
+        let index = self.session.editor().projection_index();
+        let line = index.line_at_offset(offset)?;
+        if !matches!(
+            line.kind,
+            MarkdownLine::Table {
+                role: MarkdownTableLine::Header | MarkdownTableLine::Body
+            }
+        ) {
+            return None;
+        }
+        table_cell_at_offset(line.table_cells(), offset)
     }
 
     fn snap_table_caret_range(&self, range: Range<usize>) -> Range<usize> {
