@@ -7,6 +7,7 @@ pub(crate) struct LineSnapshot {
     pub(crate) range: TextRange,
     pub(crate) marker_range: Option<TextRange>,
     pub(crate) visible_len: usize,
+    pub(crate) image_bounds: Vec<(TextRange, Bounds<Pixels>)>,
     segments: Vec<LineSegmentSnapshot>,
     pub(crate) layout: WrappedLine,
     pub(crate) line_height: Pixels,
@@ -71,6 +72,7 @@ impl LineSnapshot {
             range,
             marker_range,
             visible_len,
+            image_bounds: Vec::new(),
             segments: visible_segments.into_iter().map(Into::into).collect(),
             layout,
             line_height,
@@ -92,6 +94,7 @@ impl LineSnapshot {
             range,
             marker_range: None,
             visible_len: 0,
+            image_bounds: Vec::new(),
             segments: Vec::new(),
             layout,
             line_height,
@@ -164,6 +167,17 @@ impl LineSnapshot {
     }
 
     pub(crate) fn source_caret_position(&self, source_offset: usize) -> Option<Point<Pixels>> {
+        for (range, bounds) in &self.image_bounds {
+            if source_offset == range.start {
+                return Some(bounds.origin - self.bounds.origin);
+            }
+            if source_offset == range.end {
+                return Some(point(
+                    bounds.right() - self.bounds.left(),
+                    (bounds.bottom() - self.bounds.top() - self.line_height).max(px(0.)),
+                ));
+            }
+        }
         let Some(cells) = &self.table_cells else {
             let visible_offset = self.source_to_visible_offset(source_offset);
             return self.wrapped_caret_position(visible_offset);
@@ -190,6 +204,15 @@ impl LineSnapshot {
     }
 
     pub(crate) fn source_offset_for_local_position(&self, position: Point<Pixels>) -> usize {
+        for (range, bounds) in &self.image_bounds {
+            if position.y + self.bounds.top() <= bounds.bottom() {
+                return if position.x + self.bounds.left() < bounds.center().x {
+                    range.start
+                } else {
+                    range.end
+                };
+            }
+        }
         let Some(cells) = &self.table_cells else {
             let visible_offset = self.visible_offset_for_local_position(position);
             return self.visible_to_source_caret_offset(visible_offset);

@@ -540,6 +540,9 @@ impl Hanji {
     }
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
+        if self.select_adjacent_image(-1, cx) {
+            return;
+        }
         self.apply_editor_command(
             EditorCommand::DeleteBackward,
             "Could not delete text.",
@@ -577,6 +580,9 @@ impl Hanji {
     }
 
     fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
+        if self.select_adjacent_image(1, cx) {
+            return;
+        }
         self.apply_editor_command(
             EditorCommand::DeleteForward,
             "Could not delete text.",
@@ -590,7 +596,8 @@ impl Hanji {
         let document = self.session.editor();
         let range = document.selection().range();
         let offset = if range.is_empty() {
-            horizontal_target(document, range.start, -1, false)
+            self.image_edge(range.start, -1)
+                .or_else(|| horizontal_target(document, range.start, -1, false))
         } else {
             Some(range.start)
         };
@@ -630,7 +637,8 @@ impl Hanji {
         let document = self.session.editor();
         let range = document.selection().range();
         let offset = if range.is_empty() {
-            horizontal_target(document, range.end, 1, false)
+            self.image_edge(range.end, 1)
+                .or_else(|| horizontal_target(document, range.end, 1, false))
         } else {
             Some(range.end)
         };
@@ -1413,10 +1421,17 @@ impl Hanji {
         self.table_cell_selection = None;
         self.update_hovered_link_at_position(event.position, cx);
         if !event.modifiers.shift
-            && let Some(url) = self.image_request_at(event.position)
+            && let Some(hit) = self.image_at(event.position)
         {
-            self.retry_image(url, cx);
-            self.clear_hovered_link(cx);
+            let range = hit.range;
+            if event.click_count >= 2 {
+                self.move_caret(range.start + "![".len(), cx);
+            } else if let Some(url) = hit.request.clone() {
+                self.retry_image(url, cx);
+                self.clear_hovered_link(cx);
+            } else {
+                self.select_from_anchor_to(range.start, range.end, None, cx);
+            }
             return;
         }
         if !event.modifiers.shift
@@ -1680,7 +1695,9 @@ impl Hanji {
     fn extend_selection_horizontally(&mut self, direction: isize, cx: &mut Context<Self>) {
         let document = self.session.editor();
         let (anchor, head) = self.selection_extension_points(direction);
-        let offset = horizontal_target(document, head, direction, false);
+        let offset = self
+            .image_edge(head, direction)
+            .or_else(|| horizontal_target(document, head, direction, false));
 
         if let Some(offset) = offset {
             self.select_from_anchor_to(anchor, offset, None, cx);
@@ -2023,12 +2040,12 @@ impl Hanji {
         position: gpui::Point<Pixels>,
         marker_mode: MarkerHitMode,
     ) -> usize {
-        if let Some(hit) = self
-            .last_images
-            .iter()
-            .find(|hit| bounds_contains_point(hit.bounds, position))
-        {
-            return hit.offset;
+        if let Some(hit) = self.image_at(position) {
+            return if position.x < hit.bounds.center().x {
+                hit.range.start
+            } else {
+                hit.range.end
+            };
         }
         let Some(first_line) = self.last_lines.first() else {
             return 0;
@@ -2203,6 +2220,7 @@ impl Hanji {
     }
 
     fn document_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.last_images.clear();
         self.welcome_visible = false;
         self.status_message = None;
         self.last_edited_at = SystemTime::now();

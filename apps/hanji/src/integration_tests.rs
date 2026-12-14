@@ -185,7 +185,13 @@ fn remote_image_loads_automatically_in_an_untitled_document(cx: &mut TestAppCont
     cx.simulate_keystrokes("cmd-right");
     view.update(cx, |view, _| {
         let hit = &view.last_images[0];
-        assert_eq!(hit.offset, 0);
+        assert_eq!(hit.range.start, 0);
+        assert_eq!(view.last_lines[0].visible_len, 0);
+        assert_eq!(hit.bounds.top(), view.last_lines[0].bounds.top() + px(6.));
+        assert_eq!(
+            hit.bounds.bottom() + px(6.),
+            view.last_lines[1].bounds.top()
+        );
         assert!(hit.request.is_none());
         assert!(hit.bounds.size.height > px(100.));
         assert!(hit.bounds.bottom() < view.last_lines[1].bounds.top());
@@ -194,6 +200,10 @@ fn remote_image_loads_automatically_in_an_untitled_document(cx: &mut TestAppCont
     cx.simulate_keystrokes("cmd-shift-m");
     view.update(cx, |view, _| {
         assert!(view.last_images.is_empty());
+        assert_eq!(
+            view.last_lines[0].layout.text.as_ref(),
+            source.lines().next().unwrap()
+        );
         assert_eq!(view.session.editor().source(), source);
     });
 }
@@ -211,6 +221,76 @@ fn automatically_preview_an_extensionless_github_avatar_without_editing(cx: &mut
         assert_eq!(view.session.editor().source(), source);
         assert!(!view.session.is_dirty());
     });
+}
+
+#[gpui::test]
+fn rendered_images_keep_surrounding_text_and_edit_as_units(cx: &mut TestAppContext) {
+    let source = "A ![](https://example.org/photo) B";
+    let (view, cx) = editor_window(cx, source);
+    let (position, range) = view.update(cx, |view, _| {
+        assert_eq!(view.last_lines[0].layout.text.as_ref(), "A  B");
+        let hit = &view.last_images[0];
+        (hit.bounds.center(), hit.range)
+    });
+    cx.simulate_click(position, Default::default());
+    view.update(cx, |view, _| {
+        assert_eq!(view.session.editor().selection().range(), range);
+        assert_eq!(view.last_lines[0].layout.text.as_ref(), "A  B");
+    });
+    cx.simulate_keystrokes("right left");
+    view.update(cx, |view, _| {
+        assert_eq!(
+            view.session.editor().selection().range(),
+            TextRange::caret(range.start)
+        );
+    });
+    cx.simulate_keystrokes("right backspace");
+    view.update(cx, |view, _| {
+        assert_eq!(view.session.editor().selection().range(), range);
+        assert!(!view.session.is_dirty());
+    });
+    cx.simulate_keystrokes("backspace");
+    view.update(cx, |view, _| {
+        assert_eq!(view.session.editor().source(), "A  B");
+        assert!(view.last_images.is_empty());
+    });
+    cx.simulate_keystrokes("cmd-z");
+    view.update(cx, |view, _| {
+        assert_eq!(view.session.editor().source(), source)
+    });
+}
+
+#[gpui::test]
+fn double_clicking_an_image_reveals_just_its_source(cx: &mut TestAppContext) {
+    let source = "![one](https://example.org/photo)![](https://example.org/photo)";
+    let (view, cx) = editor_window(cx, source);
+    let position = view.update(cx, |view, _| {
+        assert_eq!(view.last_images.len(), 2);
+        assert_eq!(view.last_lines[0].visible_len, 0);
+        view.last_images[0].bounds.center()
+    });
+    cx.simulate_event(MouseDownEvent {
+        position,
+        button: MouseButton::Left,
+        click_count: 2,
+        first_mouse: false,
+        modifiers: Default::default(),
+    });
+    cx.simulate_mouse_up(position, MouseButton::Left, Default::default());
+    view.update(cx, |view, _| {
+        assert_eq!(
+            view.session.editor().selection().range(),
+            TextRange::caret(2)
+        );
+        assert_eq!(
+            view.last_lines[0].layout.text.as_ref(),
+            "![one](https://example.org/photo)"
+        );
+        assert_eq!(view.last_images.len(), 2);
+        assert!(!view.session.is_dirty());
+    });
+    cx.simulate_keystrokes("cmd-right");
+    view.update(cx, |view, _| assert_eq!(view.last_lines[0].visible_len, 0));
 }
 
 #[gpui::test]

@@ -2,7 +2,7 @@ mod remote;
 
 use super::*;
 use gpui::{Asset, RenderImage, Size};
-use hanji_markdown::MarkdownInline;
+use hanji_markdown::{MarkdownInline, ProjectedVisibleSegment};
 pub(super) use remote::RemoteImages;
 use reqwest::Url;
 use std::{collections::HashMap, fs, io::Read, sync::Arc};
@@ -149,7 +149,7 @@ pub(super) fn load(
 #[derive(Clone)]
 pub(super) struct Hitbox {
     pub bounds: Bounds<Pixels>,
-    pub offset: usize,
+    pub range: TextRange,
     pub request: Option<Url>,
 }
 
@@ -161,7 +161,9 @@ enum Content {
 
 #[derive(Clone)]
 pub(super) struct Preview {
-    offset: usize,
+    pub range: TextRange,
+    pub hidden_source: bool,
+    selected: bool,
     content: Content,
     pub size: Size<Pixels>,
 }
@@ -170,7 +172,13 @@ const LABEL_HEIGHT: f32 = 20.;
 const LABEL_PADDING: f32 = 10.;
 
 impl Preview {
-    pub fn new(offset: usize, image: &Image, width: Pixels, window: &Window) -> Self {
+    pub fn new(
+        range: TextRange,
+        selection: TextRange,
+        image: &Image,
+        width: Pixels,
+        window: &Window,
+    ) -> Self {
         let (content, size) = match image {
             Image::Ready(data) => {
                 let size = data.size(0);
@@ -210,8 +218,11 @@ impl Preview {
                 )
             }
         };
+        let inside = |pos| range.start < pos && pos < range.end;
         Self {
-            offset,
+            range,
+            hidden_source: !inside(selection.start) && !inside(selection.end),
+            selected: selection.start <= range.start && range.end <= selection.end,
             content,
             size,
         }
@@ -253,11 +264,82 @@ impl Preview {
                 request.clone()
             }
         };
+        if self.selected {
+            window.paint_quad(gpui::quad(
+                bounds,
+                px(0.),
+                gpui::transparent_black(),
+                px(2.),
+                rgb(MARKDOWN_MARKER_COLOR),
+                gpui::BorderStyle::Solid,
+            ));
+        }
         Hitbox {
             bounds,
-            offset: self.offset,
+            range: self.range,
             request,
         }
+    }
+}
+
+pub(super) fn hide_preview_sources(
+    segments: &mut Vec<ProjectedVisibleSegment<'_>>,
+    previews: &[Preview],
+) {
+    if previews.is_empty() {
+        return;
+    }
+    let mut hidden = previews.iter().filter(|p| p.hidden_source).peekable();
+    let mut offset = 0;
+    segments.retain_mut(|segment| {
+        let range = segment.source_range;
+        while hidden.peek().is_some_and(|p| p.range.end <= range.start) {
+            hidden.next();
+        }
+        if hidden
+            .peek()
+            .is_some_and(|p| p.range.start <= range.start && range.end <= p.range.end)
+        {
+            return false;
+        }
+        segment.visible_range = TextRange::new(offset, offset + segment.source.len());
+        offset = segment.visible_range.end;
+        true
+    });
+}
+
+impl Hanji {
+    pub(super) fn image_at(&self, position: gpui::Point<Pixels>) -> Option<&Hitbox> {
+        self.last_images
+            .iter()
+            .find(|hit| bounds_contains_point(hit.bounds, position))
+    }
+
+    pub(super) fn image_edge(&self, offset: usize, direction: isize) -> Option<usize> {
+        self.last_images.iter().find_map(|hit| {
+            if direction < 0 && offset == hit.range.end {
+                Some(hit.range.start)
+            } else if direction > 0 && offset == hit.range.start {
+                Some(hit.range.end)
+            } else {
+                None
+            }
+        })
+    }
+
+    pub(super) fn select_adjacent_image(
+        &mut self,
+        direction: isize,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let range = self.session.editor().selection().range();
+        if range.is_empty()
+            && let Some(end) = self.image_edge(range.start, direction)
+        {
+            self.select_from_anchor_to(range.start, end, None, cx);
+            return true;
+        }
+        false
     }
 }
 

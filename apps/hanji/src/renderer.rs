@@ -62,6 +62,7 @@ pub(crate) struct EditorRequestLayoutState(Rc<RefCell<Option<MeasuredDocumentLay
 enum MeasuredLineLayout {
     Text {
         layout: WrappedLine,
+        text_height: Pixels,
         wrap_width: Pixels,
         previews: Vec<images::Preview>,
     },
@@ -287,7 +288,7 @@ impl Element for EditorElement {
 
         for (line_index, line) in projection.lines().iter().enumerate() {
             let presentation = line_presentation(line.kind);
-            let visible_segments = line.visible_segments_revealing_source_in(Some(selection));
+            let mut visible_segments = line.visible_segments_revealing_source_in(Some(selection));
             if let MarkdownLine::Table { role } = line.kind {
                 let MeasuredLineLayout::Table(table_layout) = &measured_document.lines[line_index]
                 else {
@@ -343,6 +344,7 @@ impl Element for EditorElement {
             // Re-shaping here against `bounds` can produce more rows than were measured.
             let MeasuredLineLayout::Text {
                 layout,
+                text_height,
                 wrap_width,
                 previews,
             } = &measured_document.lines[line_index]
@@ -351,12 +353,13 @@ impl Element for EditorElement {
             };
             let layout = layout.clone();
             let wrap_width = *wrap_width;
-            let wrapped_height = layout.size(px(presentation.line_height)).height;
+            images::hide_preview_sources(&mut visible_segments, previews);
+            let wrapped_height = *text_height;
             let container_bounds = Bounds::new(
                 point(bounds.left(), bounds.top() + px(top)),
                 size(bounds.size.width, wrapped_height),
             );
-            let line_bounds = Bounds::new(
+            let mut line_bounds = Bounds::new(
                 point(
                     bounds.left() + px(presentation.text_indent) + content_offset_width,
                     bounds.top() + px(top),
@@ -403,7 +406,9 @@ impl Element for EditorElement {
                 horizontal_rules.push(horizontal_rule_quad(container_bounds));
             }
             top += f32::from(wrapped_height);
+            let image_start = images.len();
             for preview in previews {
+                line_bounds.size.height += preview.height();
                 let origin = point(line_bounds.left(), bounds.top() + px(top + 6.));
                 images.push((Bounds::new(origin, preview.size), preview.clone()));
                 top += f32::from(preview.height());
@@ -412,7 +417,7 @@ impl Element for EditorElement {
                 .last()
                 .map_or(0, |segment| segment.visible_range.end);
 
-            let line_snapshot = LineSnapshot::new(
+            let mut line_snapshot = LineSnapshot::new(
                 line.range,
                 line.marker_range,
                 visible_len,
@@ -421,6 +426,11 @@ impl Element for EditorElement {
                 px(presentation.line_height),
                 line_bounds,
             );
+            if wrapped_height == px(0.) {
+                for (bounds, preview) in &images[image_start..] {
+                    line_snapshot.image_bounds.push((preview.range, *bounds));
+                }
+            }
             code_backgrounds.extend(code_background_quads(&visible_segments, &line_snapshot));
             link_hitboxes.extend(link_hitboxes_for_segments(
                 &visible_segments,
@@ -430,7 +440,7 @@ impl Element for EditorElement {
             ));
             lines.push(line_snapshot);
         }
-        debug_assert_eq!(px(top), measured_document.height);
+        debug_assert_eq!(px(top.max(LINE_HEIGHT)), measured_document.height);
         flush_blockquote_bar_run(&mut blockquote_bar_runs, &mut blockquote_bar_run);
         flush_code_block_background_run(
             &mut code_block_background_runs,
@@ -597,7 +607,7 @@ fn measure_document(
 
     for line in projection.lines() {
         let presentation = line_presentation(line.kind);
-        let visible_segments = line.visible_segments_revealing_source_in(Some(selection));
+        let mut visible_segments = line.visible_segments_revealing_source_in(Some(selection));
         if matches!(line.kind, MarkdownLine::Table { .. }) {
             let table_layout = measure_table_line(
                 line,
@@ -612,6 +622,32 @@ fn measure_document(
             lines.push(MeasuredLineLayout::Table(table_layout));
             continue;
         }
+        let content_offset_width = hidden_list_content_offset_width_for_layout(
+            line.kind,
+            line.source,
+            line.range,
+            line.marker_range,
+            &visible_segments,
+            presentation,
+            &text_style,
+            window,
+        );
+        let wrap_width = line_wrap_width(container_width, presentation, content_offset_width);
+        let previews: Vec<_> = line
+            .inlines
+            .iter()
+            .filter_map(|inline| {
+                let image = loaded.get(&inline.source_range.start)?;
+                Some(images::Preview::new(
+                    inline.source_range,
+                    selection,
+                    image,
+                    wrap_width,
+                    window,
+                ))
+            })
+            .collect();
+        images::hide_preview_sources(&mut visible_segments, &previews);
         let line_text: SharedString = visible_text_from_segments(&visible_segments).into();
         let mut runs = line_text_runs(&visible_segments, presentation, &text_style);
         if let Some(range) = line.language_range() {
@@ -626,33 +662,19 @@ fn measure_document(
         {
             crate::syntax::highlight(line.source, lang, &mut runs);
         }
-        let content_offset_width = hidden_list_content_offset_width_for_layout(
-            line.kind,
-            line.source,
-            line.range,
-            line.marker_range,
-            &visible_segments,
-            presentation,
-            &text_style,
-            window,
-        );
-        let wrap_width = line_wrap_width(container_width, presentation, content_offset_width);
         let layout = shape_wrapped_line(line_text, presentation, &runs, wrap_width, window);
-
-        height += f32::from(layout.size(px(presentation.line_height)).height);
-        let previews = line
-            .inlines
-            .iter()
-            .filter_map(|inline| {
-                let offset = inline.source_range.start;
-                let image = loaded.get(&offset)?;
-                let preview = images::Preview::new(offset, image, wrap_width, window);
-                height += f32::from(preview.height());
-                Some(preview)
-            })
-            .collect();
+        let text_height = if visible_segments.is_empty() && !previews.is_empty() {
+            px(0.)
+        } else {
+            layout.size(px(presentation.line_height)).height
+        };
+        height += f32::from(text_height);
+        for preview in &previews {
+            height += f32::from(preview.height());
+        }
         lines.push(MeasuredLineLayout::Text {
             layout,
+            text_height,
             wrap_width,
             previews,
         });

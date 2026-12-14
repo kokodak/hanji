@@ -13,7 +13,7 @@ Hanji implements a focused, source-backed subset of Markdown. This is a behavior
 | Strong emphasis | Exact triple-asterisk delimiters; strong and emphasis styles compose. |
 | Strikethrough | Exact double-tilde delimiters such as `~~text~~`. |
 | Inline code | Backtick-delimited content; Markdown-looking content inside stays literal. |
-| Inline images | `![alt](path)` or `![](path)`. Preview relative files and HTTPS images below the source line. Supported formats are PNG, JPEG, GIF, WebP, BMP, and TIFF. |
+| Inline images | `![alt](path)` or `![](path)`. Show relative files and HTTPS images in place of image syntax. Supported formats are PNG, JPEG, GIF, WebP, BMP, and TIFF. |
 | Inline links | `[label](destination)` with non-empty label and whitespace-free non-empty destination. |
 | Autolinks | Angle-bracket `http://` and `https://` URLs. |
 | Raw URLs | Plain HTTP and HTTPS URLs without source rewriting; common trailing punctuation is excluded. |
@@ -40,7 +40,7 @@ Pending headings, incomplete tasks, unclosed fences, mismatched fence characters
 
 - A caret or selection inside recognized syntax reveals its source markers.
 - Hover does not reveal markers.
-- Relative images load from the document directory. Preview remains visible when editing the image syntax. Source mode hides previews.
+- Relative images load from the document directory. Click a preview to select its Markdown as a unit or double-click to edit the label and destination. Arrow keys move past the image. Backspace immediately after an image selects it before deletion. Source mode shows the original Markdown.
 - HTTPS images load automatically in live preview, including in untitled documents. Opening a document can reveal your IP address and the requested URL to image hosts. The URL can include a query and need not have a file extension. The preview requires a direct HTTPS response on the default port from a domain name. Credentials, IP literals, local hostnames, private addresses, and redirects are unsupported. A failed request offers a retry.
 - Paste an image or drop raster files into a named document to insert relative links to new `assets/` files. Clipboard text takes precedence when present.
 - Links reveal their complete source when active.

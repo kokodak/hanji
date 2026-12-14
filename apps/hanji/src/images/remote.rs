@@ -121,11 +121,7 @@ impl RemoteImages {
 
 impl Hanji {
     pub(crate) fn image_request_at(&self, position: gpui::Point<Pixels>) -> Option<Url> {
-        self.last_images
-            .iter()
-            .find(|hit| bounds_contains_point(hit.bounds, position))?
-            .request
-            .clone()
+        self.image_at(position)?.request.clone()
     }
 
     pub(crate) fn retry_image(&mut self, url: Url, cx: &mut Context<Self>) {
