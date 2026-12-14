@@ -78,6 +78,10 @@ impl Document {
         &self.selection
     }
 
+    pub fn validate_range(&self, range: TextRange) -> Result<(), EditError> {
+        self.buffer.validate_range(range)
+    }
+
     pub fn set_selection(&mut self, selection: Selection) -> Result<(), EditError> {
         selection.validate_for_buffer(&self.buffer)?;
         self.selection = selection;
@@ -92,15 +96,17 @@ impl Document {
     }
 
     pub fn apply(&mut self, transaction: Transaction) -> Result<DocumentChange, EditError> {
-        self.apply_grouped(transaction, false)
+        self.apply_grouped(transaction, false)?;
+        Ok(DocumentChange::Applied)
     }
 
     /// Continue a logical edit, retaining the original undo boundary.
+    /// Returns false if the group canceled itself and no longer has an undo entry.
     pub fn apply_grouped(
         &mut self,
         transaction: Transaction,
         join: bool,
-    ) -> Result<DocumentChange, EditError> {
+    ) -> Result<bool, EditError> {
         let (edits, selection_after) = transaction.into_parts();
         let before_selection = self.selection.clone();
         let mut after_text = self.buffer.clone();
@@ -122,8 +128,9 @@ impl Document {
                 && entry.before_selection == entry.after_selection
             {
                 self.undo_stack.pop();
+                return Ok(false);
             }
-            return Ok(DocumentChange::Applied);
+            return Ok(true);
         }
         self.undo_stack.push(HistoryEntry {
             before_text,
@@ -133,7 +140,7 @@ impl Document {
         });
         self.redo_stack.clear();
 
-        Ok(DocumentChange::Applied)
+        Ok(true)
     }
 
     pub fn undo(&mut self) -> Option<DocumentChange> {

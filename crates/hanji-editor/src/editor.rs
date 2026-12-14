@@ -158,9 +158,12 @@ impl Editor {
 
     pub fn replace_text(&mut self, input: TextInput) -> Result<Update, Error> {
         let before = self.state();
-        let previous = self.group.take();
         let (mode, text, range, selection_after) = input.into_parts();
         let range = range.unwrap_or_else(|| self.selection.range());
+        if range != self.selection.range() {
+            self.document.validate_range(range)?;
+        }
+        let previous = self.group.take();
         let source_range = range.start..range.end;
 
         if !self.source_mode && matches!(mode, TextInputMode::Typing) {
@@ -198,18 +201,21 @@ impl Editor {
         };
         let join = previous == Some((mode, range))
             && (next_group.is_some() || mode == TextInputMode::Composition);
-        if self.source().get(source_range) == Some(text.as_str()) {
+        let has_group = if self.source().get(source_range) == Some(text.as_str()) {
             self.document
                 .set_selection(Selection::single(selection_after.range()))?;
+            join
         } else {
             self.document.apply_grouped(
                 Transaction::replace(range, text)
                     .with_selection_after(Selection::single(selection_after.range())),
                 join,
-            )?;
-        }
+            )?
+        };
         self.selection = selection_after;
-        self.group = next_group.map(|next| (mode, next));
+        if has_group {
+            self.group = next_group.map(|next| (mode, next));
+        }
 
         Ok(self.update_since(before))
     }
@@ -719,6 +725,32 @@ mod tests {
         }
         e.execute(Command::Redo).unwrap();
         assert_eq!(e.source(), "abc");
+    }
+
+    #[test]
+    fn repeated_or_reverted_marked_text_cannot_merge_with_an_earlier_edit() {
+        for updates in [vec!["x", "z"], vec!["y", "x", "z"]] {
+            let mut e = Editor::new("");
+            e.replace_text(TextInput::literal("x")).unwrap();
+            for update in updates {
+                e.replace_text(TextInput::composition(update).replacing(TextRange::new(0, 1)))
+                    .unwrap();
+            }
+            e.execute(Command::Undo).unwrap();
+            assert_eq!(e.source(), "x");
+            e.execute(Command::Undo).unwrap();
+            assert_eq!(e.source(), "");
+        }
+    }
+
+    #[test]
+    fn identical_replacements_still_require_valid_grapheme_ranges() {
+        let mut e = Editor::new("a\u{301}");
+        let invalid = TextInput::literal("a")
+            .replacing(TextRange::new(0, 1))
+            .selecting_after(TextSelection::caret(0));
+        assert_eq!(e.replace_text(invalid), Err(Error::InvalidBoundary));
+        assert!(!e.can_undo());
     }
 
     #[test]
