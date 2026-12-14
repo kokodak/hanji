@@ -9,9 +9,14 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MarkdownProjection<'a> {
     lines: Vec<ProjectedLine<'a>>,
+    references: std::collections::HashMap<usize, &'a str>,
 }
 
 impl<'a> MarkdownProjection<'a> {
+    pub fn reference_destination(&self, label_start: usize) -> Option<&'a str> {
+        self.references.get(&label_start).copied()
+    }
+
     pub fn lines(&self) -> &[ProjectedLine<'a>] {
         &self.lines
     }
@@ -1169,7 +1174,10 @@ pub fn project_source(document: &Document) -> MarkdownProjection<'_> {
             literal_line(range, source)
         })
         .collect();
-    MarkdownProjection { lines }
+    MarkdownProjection {
+        lines,
+        references: Default::default(),
+    }
 }
 
 fn literal_line(range: TextRange, source: &str) -> ProjectedLine<'_> {
@@ -1198,6 +1206,8 @@ pub fn project_document(document: &Document) -> MarkdownProjection<'_> {
     let mut lines = Vec::new();
     let mut line_index = 0;
     let mut comment = false;
+    let mut definitions = std::collections::HashMap::new();
+    let mut candidates = Vec::new();
 
     while line_index < document.line_count() {
         let (range, source) = document_line(document, line_index);
@@ -1332,11 +1342,89 @@ pub fn project_document(document: &Document) -> MarkdownProjection<'_> {
             }
         }
 
-        lines.push(project_normal_line(range, source));
+        if let Some((key, value)) = source
+            .trim_start()
+            .strip_prefix('[')
+            .and_then(|s| s.split_once("]:"))
+            && !key.trim().is_empty()
+            && !key.contains(['[', ']'])
+            && let Some(destination) = link_target(value.trim())
+        {
+            definitions
+                .entry(key.trim().to_lowercase())
+                .or_insert(destination);
+            lines.push(literal_line(range, source));
+        } else {
+            if source.contains("][") {
+                candidates.push(lines.len());
+            }
+            lines.push(project_normal_line(range, source));
+        }
         line_index += 1;
     }
 
-    MarkdownProjection { lines }
+    let mut references = std::collections::HashMap::new();
+    if !definitions.is_empty() {
+        for index in candidates {
+            let line = &mut lines[index];
+            let mut output = Vec::new();
+            for inline in std::mem::take(&mut line.inlines) {
+                if inline.kind != MarkdownInline::Text || inline.style_markers.is_some() {
+                    output.push(inline);
+                    continue;
+                }
+                let source = inline.source;
+                let start = inline.source_range.start;
+                let mut pos = 0;
+                let mut search = 0;
+                while let Some(i) = find_unescaped_byte(source, b'[', search, source.len()) {
+                    search = i + 1;
+                    let Some(mid) = find_unescaped_byte(source, b']', search, source.len()) else {
+                        break;
+                    };
+                    if source.as_bytes().get(mid + 1) != Some(&b'[') {
+                        continue;
+                    }
+                    let Some(end) = find_unescaped_byte(source, b']', mid + 2, source.len()) else {
+                        break;
+                    };
+                    let label = &source[search..mid];
+                    let id = &source[mid + 2..end];
+                    let key = if id.is_empty() { label } else { id };
+                    let Some(&dest) = definitions.get(&key.trim().to_lowercase()) else {
+                        continue;
+                    };
+                    let image =
+                        i > pos && source.as_bytes()[i - 1] == b'!' && !is_escaped(source, i - 1);
+                    if label.contains('[') || (label.is_empty() && !image) {
+                        continue;
+                    }
+                    let opening = i - usize::from(image);
+                    push_text_inline(&mut output, source, start, pos, opening, inline.style);
+                    let span = LinkSpan {
+                        image,
+                        opening_start: opening,
+                        label_end: mid,
+                        closing_start: end,
+                    };
+                    push_link_inline_with_style(
+                        &mut output,
+                        source,
+                        start,
+                        span,
+                        inline.style,
+                        None,
+                    );
+                    references.insert(start + search, dest);
+                    pos = end + 1;
+                    search = pos;
+                }
+                push_text_inline(&mut output, source, start, pos, source.len(), inline.style);
+            }
+            line.inlines = output;
+        }
+    }
+    MarkdownProjection { lines, references }
 }
 
 fn document_line(document: &Document, line_index: usize) -> (TextRange, &str) {
@@ -2868,6 +2956,38 @@ fn is_raw_url_trailing_punctuation(character: char) -> bool {
     matches!(character, '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']')
 }
 
+/// Return only the destination, excluding angle brackets and optional title.
+pub fn link_target(raw: &str) -> Option<&str> {
+    let (target, tail) = if let Some(s) = raw.strip_prefix('<') {
+        let (target, tail) = s.split_once('>')?;
+        if target.contains('<') {
+            return None;
+        }
+        (target, tail)
+    } else {
+        raw.split_at(raw.find(char::is_whitespace).unwrap_or(raw.len()))
+    };
+    if target.is_empty() {
+        return None;
+    }
+    if !tail.is_empty() {
+        if !tail.starts_with(char::is_whitespace) {
+            return None;
+        }
+        let title = tail.trim();
+        let quote = title.chars().next()?;
+        let close = match quote {
+            '"' | '\'' => quote,
+            '(' => ')',
+            _ => return None,
+        };
+        if title.len() < 2 || !title.ends_with(close) {
+            return None;
+        }
+    }
+    Some(target)
+}
+
 fn link_spans(source: &str, start: usize, end: usize) -> Vec<LinkSpan> {
     let mut spans = Vec::new();
     let mut search_start = start;
@@ -2891,11 +3011,7 @@ fn link_spans(source: &str, start: usize, end: usize) -> Vec<LinkSpan> {
             search_start = destination_start;
             continue;
         };
-        if closing_start == destination_start
-            || source[destination_start..closing_start]
-                .chars()
-                .any(char::is_whitespace)
-        {
+        if link_target(&source[destination_start..closing_start]).is_none() {
             search_start = destination_start;
             continue;
         }
@@ -3738,7 +3854,15 @@ fn push_link_inline_with_style<'a>(
     style: ProjectedInlineStyle,
     style_markers: Option<MarkdownMarkerRanges>,
 ) {
-    let destination_start = span.label_end + 2;
+    let mut destination_start = span.label_end + 2;
+    let mut destination_end = span.closing_start;
+    if source.as_bytes()[span.label_end + 1] == b'(' {
+        let raw = &source[destination_start..destination_end];
+        if let Some(target) = link_target(raw) {
+            destination_start += usize::from(raw.starts_with('<'));
+            destination_end = destination_start + target.len();
+        }
+    }
     let closing_end = span.closing_start + 1;
     let source_start_offset = style_markers.map_or(span.opening_start, |markers| {
         markers.opening.start - source_start
@@ -3758,12 +3882,9 @@ fn push_link_inline_with_style<'a>(
         ),
         destination: TextRange::new(
             source_start + destination_start,
-            source_start + span.closing_start,
+            source_start + destination_end,
         ),
-        closing: TextRange::new(
-            source_start + span.closing_start,
-            source_start + closing_end,
-        ),
+        closing: TextRange::new(source_start + destination_end, source_start + closing_end),
     };
     inlines.push(ProjectedInline {
         source_range: TextRange::new(
@@ -5606,6 +5727,31 @@ mod tests {
                 .iter()
                 .all(|inline| !matches!(inline.kind, MarkdownInline::Code { .. }))
         );
+    }
+
+    #[test]
+    fn links_resolve_titles_angle_paths_and_forward_references() {
+        let source = "[page](<one two.md> \"title\") [go][Doc] ![alt][pic]\n\n[doc]: other.md\n[pic]: pic.png 'Title'";
+        let d = Document::new(source);
+        let p = project_document(&d);
+        let l = &p.lines()[0];
+        assert_eq!(l.visible_text(), "page go ![alt]");
+        let MarkdownInline::Link { markers } = l.inlines[0].kind else {
+            panic!()
+        };
+        assert_eq!(
+            &source[markers.destination.start..markers.destination.end],
+            "one two.md"
+        );
+        assert_eq!(
+            p.reference_destination(source.find("go").unwrap()),
+            Some("other.md")
+        );
+        assert_eq!(
+            p.reference_destination(source.find("alt").unwrap()),
+            Some("pic.png")
+        );
+        assert_eq!(l.visible_text_revealing_source_in(Some(l.range)), l.source);
     }
 
     #[test]

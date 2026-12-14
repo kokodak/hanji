@@ -14,7 +14,7 @@ Hanji implements a focused, source-backed subset of Markdown. This is a behavior
 | Strikethrough | Exact double-tilde delimiters such as `~~text~~`. |
 | Inline code | Content enclosed by matching backtick runs; Markdown-looking content inside stays literal. |
 | Inline images | `![alt](path)` or `![](path)`. Show relative files and HTTPS images in place of image syntax. Supported formats are PNG, JPEG, GIF, WebP, BMP, and TIFF. |
-| Inline links | `[label](destination)` with non-empty label and whitespace-free non-empty destination. |
+| Inline links | `[label](destination)` with an optional quoted title, or angle-bracket paths containing spaces. Full and collapsed reference links and images use document definitions such as `[id]: page.md`. |
 | Autolinks | Angle-bracket `http://` and `https://` URLs. |
 | Raw URLs | Plain HTTP and HTTPS URLs without source rewriting; common trailing punctuation is excluded. |
 | Escapes | Backslash before supported ASCII punctuation; the backslash hides when inactive. |

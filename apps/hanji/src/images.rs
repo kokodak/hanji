@@ -97,7 +97,8 @@ fn sources(session: &DocumentSession, cache: &RemoteImages) -> Vec<(usize, Sourc
     if doc.source_mode() || !doc.source().contains("![") {
         return Vec::new();
     }
-    doc.projection()
+    let projection = doc.projection();
+    projection
         .lines()
         .iter()
         .flat_map(|l| &l.inlines)
@@ -105,7 +106,9 @@ fn sources(session: &DocumentSession, cache: &RemoteImages) -> Vec<(usize, Sourc
             let MarkdownInline::Image { markers } = inline.kind else {
                 return None;
             };
-            let url = &doc.source()[markers.destination.start..markers.destination.end];
+            let url = projection
+                .reference_destination(inline.content_range.start)
+                .unwrap_or(&doc.source()[markers.destination.start..markers.destination.end]);
             let source = if let Some(url) = remote::destination(url) {
                 // A generated closing parenthesis can make a partially typed URL look complete.
                 let caret = doc.selection().head();
