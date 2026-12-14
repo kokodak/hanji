@@ -123,7 +123,14 @@ pub(super) fn load(
     window: &mut Window,
     cx: &mut App,
 ) -> LoadedImages {
-    sources(&editor.read(cx).session)
+    let sources = sources(&editor.read(cx).session);
+    if sources
+        .iter()
+        .any(|(_, source)| matches!(source, Source::Remote(_)))
+    {
+        editor.update(cx, |editor, cx| editor.load_remote_images(&sources, cx));
+    }
+    sources
         .into_iter()
         .map(|(offset, source)| {
             let image = match source {

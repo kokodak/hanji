@@ -46,7 +46,7 @@ The app may read `hanji-markdown` projection types directly for rendering. This 
 
 ## Image Previews
 
-Image spans retain their label and destination ranges. A background GPUI asset loads relative files. The [remote image loader](../../apps/hanji/src/images/remote.rs) runs only after a click on a host-labeled load or retry control. The editor keeps request state and decoded previews per URL for the current document. Replacing the document drops that state. See [Remote Image Requests](../design/live-preview.md#remote-image-requests).
+Image spans retain their label and destination ranges. A background GPUI asset loads relative files. The [remote image loader](../../apps/hanji/src/images/remote.rs) starts automatically in live preview, with up to four requests in flight. Only failed requests show a retry control. The editor keeps request state and decoded previews per URL for the current document. Replacing the document drops that state. See [Remote Image Requests](../design/live-preview.md#remote-image-requests).
 
 Local and remote images share a still-image decoder. It reads at most 32 MiB plus one overflow byte and accepts images up to 20 million pixels with each dimension at most 8192. The preview adds measured height below the label and maps clicks back to the source. Active spans expose literal syntax without removing the preview. Source mode suppresses the preview.
 

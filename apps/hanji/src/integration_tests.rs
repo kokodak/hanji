@@ -5,9 +5,21 @@ fn editor_window<'a>(
     cx: &'a mut TestAppContext,
     source: &str,
 ) -> (Entity<Hanji>, &'a mut VisualTestContext) {
+    editor_window_with_images(cx, source, images::RemoteImages::fixture())
+}
+
+fn editor_window_with_images<'a>(
+    cx: &'a mut TestAppContext,
+    source: &str,
+    images: images::RemoteImages,
+) -> (Entity<Hanji>, &'a mut VisualTestContext) {
     cx.update(configure_app_actions);
     let session = DocumentSession::new(new_scratch_session().path(), source);
-    let (view, cx) = cx.add_window_view(|_, cx| Hanji::new(session, cx));
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let mut view = Hanji::new(session, cx);
+        view.remote_images = images;
+        view
+    });
     cx.update(|window, cx| {
         window.focus(&view.read(cx).focus_handle);
         window.activate_window();
@@ -167,23 +179,15 @@ fn menu_actions_have_handlers_in_the_editor_window(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn remote_image_in_an_untitled_document_offers_a_load_control_while_active(
-    cx: &mut TestAppContext,
-) {
+fn remote_image_loads_automatically_in_an_untitled_document(cx: &mut TestAppContext) {
     let source = "![avatar](https://example.org/u/42?v=4)\nnext";
     let (view, cx) = editor_window(cx, source);
     cx.simulate_keystrokes("cmd-right");
     view.update(cx, |view, _| {
         let hit = &view.last_images[0];
         assert_eq!(hit.offset, 0);
-        assert_eq!(
-            view.image_request_at(hit.bounds.center()).unwrap().as_str(),
-            "https://example.org/u/42?v=4",
-        );
-        assert!(
-            view.image_request_at(hit.bounds.center() + point(hit.bounds.size.width, px(0.)))
-                .is_none()
-        );
+        assert!(hit.request.is_none());
+        assert!(hit.bounds.size.height > px(100.));
         assert!(hit.bounds.bottom() < view.last_lines[1].bounds.top());
         assert!(!view.session.is_dirty());
     });
@@ -196,16 +200,9 @@ fn remote_image_in_an_untitled_document_offers_a_load_control_while_active(
 
 #[gpui::test]
 #[ignore = "requires a live HTTPS connection"]
-fn clicking_load_previews_an_extensionless_github_avatar_without_editing(cx: &mut TestAppContext) {
+fn automatically_preview_an_extensionless_github_avatar_without_editing(cx: &mut TestAppContext) {
     let source = "![avatar](https://avatars.githubusercontent.com/u/1?v=4)\nnext";
-    let (view, cx) = editor_window(cx, source);
-    let button = view.update(cx, |view, _| {
-        let hit = &view.last_images[0];
-        assert!(hit.request.is_some());
-        hit.bounds.center()
-    });
-    cx.simulate_click(button, Default::default());
-    cx.run_until_parked();
+    let (view, cx) = editor_window_with_images(cx, source, Default::default());
     view.update(cx, |view, _| {
         let hit = &view.last_images[0];
         assert!(hit.request.is_none());
@@ -245,7 +242,7 @@ fn typing_an_image_opener_before_unicode_text_preserves_the_label(cx: &mut TestA
             view.session.editor().source(),
             "![📷](https://example.org/photo)"
         );
-        assert!(view.last_images[0].request.is_some());
+        assert!(view.last_images[0].bounds.size.height > px(100.));
     });
 }
 

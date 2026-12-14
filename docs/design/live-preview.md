@@ -48,9 +48,9 @@ This makes edge clicks select the Markdown span boundary while interior editing 
 
 ## Remote Image Requests
 
-A document can contain tracking URLs. Opening, editing, scrolling, or searching Markdown must not contact a remote server. The preview presents the destination host and requires an explicit load action for each distinct HTTPS image URL. That choice lasts for the open document and covers identical references only. An edited URL needs a new choice. A failed request leaves the source intact and waits for an explicit retry.
+Live preview automatically requests each complete, supported HTTPS image URL in the open document, including when opening a file or finishing an edit. This can disclose the reader's IP address and the requested URL to the image host, including tracking URLs in untrusted documents. Source mode starts no image requests. Repeated references share one request. Failures wait for an explicit retry.
 
-The loader sends only the selected image request, without cookies, document contents, referrer, or stored credentials. It does not follow redirects or execute embedded content. Image previews stay in memory, and local editing remains usable offline.
+The loader connects directly to public addresses on the default HTTPS port. It sends no cookies, document text, referrer, or stored credentials and follows no redirects. It limits simultaneous requests, response sizes, and decoding work. Image previews stay in memory, and local editing remains usable offline.
 
 ## Block Presentation
 

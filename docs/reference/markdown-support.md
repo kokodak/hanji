@@ -41,7 +41,7 @@ Pending headings, incomplete tasks, unclosed fences, mismatched fence characters
 - A caret or selection inside recognized syntax reveals its source markers.
 - Hover does not reveal markers.
 - Relative images load from the document directory. Preview remains visible when editing the image syntax. Source mode hides previews.
-- Click **Load image from …** to preview an HTTPS image, including in an untitled document. The URL can include a query and need not have a file extension. The preview requires a direct HTTPS response on the default port from a domain name. Credentials, IP literals, local hostnames, and redirects are unsupported. A failed request offers a retry.
+- HTTPS images load automatically in live preview, including in untitled documents. Opening a document can reveal your IP address and the requested URL to image hosts. The URL can include a query and need not have a file extension. The preview requires a direct HTTPS response on the default port from a domain name. Credentials, IP literals, local hostnames, private addresses, and redirects are unsupported. A failed request offers a retry.
 - Paste an image or drop raster files into a named document to insert relative links to new `assets/` files. Clipboard text takes precedence when present.
 - Links reveal their complete source when active.
 - Relative `.md` links open against the saved document directory. A `#heading` fragment navigates within the current or linked document. Heading anchors are lowercase with punctuation removed, whitespace replaced by hyphens, and repeated anchors suffixed `-1`, `-2`, and so on.

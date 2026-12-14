@@ -1415,7 +1415,7 @@ impl Hanji {
         if !event.modifiers.shift
             && let Some(url) = self.image_request_at(event.position)
         {
-            self.request_image(url, cx);
+            self.retry_image(url, cx);
             self.clear_hovered_link(cx);
             return;
         }
