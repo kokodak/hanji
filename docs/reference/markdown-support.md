@@ -13,7 +13,7 @@ Hanji implements a focused, source-backed subset of Markdown. This is a behavior
 | Strong emphasis | Exact triple-asterisk delimiters; strong and emphasis styles compose. |
 | Strikethrough | Exact double-tilde delimiters such as `~~text~~`. |
 | Inline code | Backtick-delimited content; Markdown-looking content inside stays literal. |
-| Inline images | `![alt](path)` or `![](path)`. Relative PNG, JPEG, GIF, WebP, BMP, and TIFF files can preview below their line. The editable label remains for missing or remote images. |
+| Inline images | `![alt](path)` or `![](path)`. Preview relative files and HTTPS images below the source line. Supported formats are PNG, JPEG, GIF, WebP, BMP, and TIFF. |
 | Inline links | `[label](destination)` with non-empty label and whitespace-free non-empty destination. |
 | Autolinks | Angle-bracket `http://` and `https://` URLs. |
 | Raw URLs | Plain HTTP and HTTPS URLs without source rewriting; common trailing punctuation is excluded. |
@@ -40,6 +40,8 @@ Pending headings, incomplete tasks, unclosed fences, mismatched fence characters
 
 - A caret or selection inside recognized syntax reveals its source markers.
 - Hover does not reveal markers.
+- Relative images load from the document directory. Preview remains visible when editing the image syntax. Source mode hides previews.
+- Click **Load image from …** to preview an HTTPS image, including in an untitled document. The URL can include a query and need not have a file extension. The preview requires a direct HTTPS response on the default port from a domain name. Credentials, IP literals, local hostnames, and redirects are unsupported. A failed request offers a retry.
 - Paste an image or drop raster files into a named document to insert relative links to new `assets/` files. Clipboard text takes precedence when present.
 - Links reveal their complete source when active.
 - Relative `.md` links open against the saved document directory. A `#heading` fragment navigates within the current or linked document. Heading anchors are lowercase with punctuation removed, whitespace replaced by hyphens, and repeated anchors suffixed `-1`, `-2`, and so on.

@@ -46,6 +46,12 @@ This makes edge clicks select the Markdown span boundary while interior editing 
 - Raw URLs add link presentation without inserting or hiding source.
 - Escapes hide the backslash while inactive and reveal it with muted syntax styling when active.
 
+## Remote Image Requests
+
+A document can contain tracking URLs. Opening, editing, scrolling, or searching Markdown must not contact a remote server. The preview presents the destination host and requires an explicit load action for each distinct HTTPS image URL. That choice lasts for the open document and covers identical references only. An edited URL needs a new choice. A failed request leaves the source intact and waits for an explicit retry.
+
+The loader sends only the selected image request, without cookies, document contents, referrer, or stored credentials. It does not follow redirects or execute embedded content. Image previews stay in memory, and local editing remains usable offline.
+
 ## Block Presentation
 
 - Recognized headings hide their ATX marker while inactive and reveal the source on activation.

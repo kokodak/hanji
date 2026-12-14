@@ -1,7 +1,11 @@
+mod remote;
+
 use super::*;
 use gpui::{Asset, RenderImage, Size};
 use hanji_markdown::MarkdownInline;
-use std::{collections::HashMap, fs, sync::Arc};
+pub(super) use remote::RemoteImages;
+use reqwest::Url;
+use std::{collections::HashMap, fs, io::Read, sync::Arc};
 
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_PIXELS: u64 = 20_000_000;
@@ -18,31 +22,56 @@ impl Asset for LocalImage {
             if !info.is_file() || info.len() > MAX_BYTES {
                 return None;
             }
-            let mut reader = image::ImageReader::open(path)
-                .ok()?
-                .with_guessed_format()
-                .ok()?;
-            let mut limits = image::Limits::default();
-            limits.max_alloc = Some(MAX_PIXELS * 4);
-            limits.max_image_height = Some(8192);
-            limits.max_image_width = Some(8192);
-            reader.limits(limits);
-            let decoded = reader.decode().ok()?;
-            if u64::from(decoded.width()) * u64::from(decoded.height()) > MAX_PIXELS {
-                return None;
-            }
-            let mut rgba = if decoded.width() > 1600 || decoded.height() > 960 {
-                decoded.thumbnail(1600, 960)
-            } else {
-                decoded
-            }
-            .into_rgba8();
-            for pixel in rgba.pixels_mut() {
-                pixel.0.swap(0, 2);
-            }
-            Some(Arc::new(RenderImage::new(vec![image::Frame::new(rgba)])))
+            decode(fs::File::open(path).ok()?)
         }
     }
+}
+
+fn decode(reader: impl Read) -> Option<Arc<RenderImage>> {
+    let mut bytes = Vec::new();
+    reader.take(MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return None;
+    }
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    if !matches!(
+        reader.format()?,
+        image::ImageFormat::Png
+            | image::ImageFormat::Jpeg
+            | image::ImageFormat::Gif
+            | image::ImageFormat::WebP
+            | image::ImageFormat::Bmp
+            | image::ImageFormat::Tiff
+    ) {
+        return None;
+    }
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(MAX_PIXELS * 4);
+    limits.max_image_height = Some(8192);
+    limits.max_image_width = Some(8192);
+    reader.limits(limits);
+    let decoded = reader.decode().ok()?;
+    if u64::from(decoded.width()) * u64::from(decoded.height()) > MAX_PIXELS {
+        return None;
+    }
+    let mut rgba = if decoded.width() > 1600 || decoded.height() > 960 {
+        decoded.thumbnail(1600, 960)
+    } else {
+        decoded
+    }
+    .into_rgba8();
+    for pixel in rgba.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(rgba)])))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Source {
+    Local(PathBuf),
+    Remote(Url),
 }
 
 fn preview_path(document: &Path, destination: &str) -> Option<PathBuf> {
@@ -60,7 +89,7 @@ fn preview_path(document: &Path, destination: &str) -> Option<PathBuf> {
     Some(document.with_file_name(path))
 }
 
-fn sources(session: &DocumentSession) -> Vec<(usize, PathBuf)> {
+fn sources(session: &DocumentSession) -> Vec<(usize, Source)> {
     let doc = session.editor();
     if doc.source_mode() || !doc.source().contains("![") {
         return Vec::new();
@@ -73,17 +102,22 @@ fn sources(session: &DocumentSession) -> Vec<(usize, PathBuf)> {
             let MarkdownInline::Image { markers } = inline.kind else {
                 return None;
             };
-            let r = inline.source_range;
-            let path = preview_path(
-                session.path(),
-                &doc.source()[markers.destination.start..markers.destination.end],
-            )?;
-            Some((r.start, path))
+            let url = &doc.source()[markers.destination.start..markers.destination.end];
+            let source = remote::destination(url)
+                .map(Source::Remote)
+                .or_else(|| preview_path(session.path(), url).map(Source::Local))?;
+            Some((inline.source_range.start, source))
         })
         .collect()
 }
 
-pub(super) type LoadedImages = HashMap<usize, Arc<RenderImage>>;
+pub(super) enum Image {
+    Ready(Arc<RenderImage>),
+    Message(String, Option<Url>),
+}
+
+pub(super) type LoadedImages = HashMap<usize, Image>;
+
 pub(super) fn load(
     editor: &gpui::Entity<Hanji>,
     window: &mut Window,
@@ -91,34 +125,132 @@ pub(super) fn load(
 ) -> LoadedImages {
     sources(&editor.read(cx).session)
         .into_iter()
-        .filter_map(|(offset, path)| {
-            let data = window.use_asset::<LocalImage>(&path, cx)??;
-            Some((offset, data))
+        .map(|(offset, source)| {
+            let image = match source {
+                Source::Local(path) => match window.use_asset::<LocalImage>(&path, cx) {
+                    Some(Some(data)) => Image::Ready(data),
+                    Some(None) => Image::Message("Image unavailable".into(), None),
+                    None => Image::Message("Loading image…".into(), None),
+                },
+                Source::Remote(url) => editor.read(cx).remote_images.preview(url),
+            };
+            (offset, image)
         })
         .collect()
 }
 
 #[derive(Clone)]
-pub(super) struct Preview {
+pub(super) struct Hitbox {
+    pub bounds: Bounds<Pixels>,
     pub offset: usize,
-    pub data: Arc<RenderImage>,
+    pub request: Option<Url>,
+}
+
+#[derive(Clone)]
+enum Content {
+    Raster(Arc<RenderImage>),
+    Label(gpui::WrappedLine, Option<Url>),
+}
+
+#[derive(Clone)]
+pub(super) struct Preview {
+    offset: usize,
+    content: Content,
     pub size: Size<Pixels>,
 }
 
+const LABEL_HEIGHT: f32 = 20.;
+const LABEL_PADDING: f32 = 10.;
+
 impl Preview {
-    pub fn new(offset: usize, data: &Arc<RenderImage>, width: Pixels) -> Self {
-        let size = data.size(0);
-        let w = size.width.0.max(1) as f32;
-        let h = size.height.0.max(1) as f32;
-        let scale = 1_f32.min(f32::from(width) / w).min(320. / h);
+    pub fn new(offset: usize, image: &Image, width: Pixels, window: &Window) -> Self {
+        let (content, size) = match image {
+            Image::Ready(data) => {
+                let size = data.size(0);
+                let w = size.width.0.max(1) as f32;
+                let h = size.height.0.max(1) as f32;
+                let scale = 1_f32.min(f32::from(width) / w).min(320. / h);
+                (
+                    Content::Raster(data.clone()),
+                    gpui::size(px(w * scale), px(h * scale)),
+                )
+            }
+            Image::Message(text, request) => {
+                let run = gpui::TextRun {
+                    len: text.len(),
+                    font: window.text_style().font(),
+                    color: rgb(if request.is_some() {
+                        0x23643a
+                    } else {
+                        0x6b7280
+                    })
+                    .into(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let available = (width - px(2. * LABEL_PADDING)).max(px(1.));
+                let line = window
+                    .text_system()
+                    .shape_text(text.clone().into(), px(13.), &[run], Some(available), None)
+                    .ok()
+                    .and_then(|mut lines| lines.pop())
+                    .unwrap_or_default();
+                let size = line.size(px(LABEL_HEIGHT));
+                (
+                    Content::Label(line, request.clone()),
+                    gpui::size(size.width + px(2. * LABEL_PADDING), size.height + px(8.)),
+                )
+            }
+        };
         Self {
             offset,
-            data: data.clone(),
-            size: gpui::size(px(w * scale), px(h * scale)),
+            content,
+            size,
         }
     }
+
     pub fn height(&self) -> Pixels {
         self.size.height + px(12.)
+    }
+
+    pub fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) -> Hitbox {
+        let request = match &self.content {
+            Content::Raster(data) => {
+                let _ = window.paint_image(bounds, Default::default(), data.clone(), 0, false);
+                None
+            }
+            Content::Label(line, request) => {
+                let color = if request.is_some() {
+                    0xeaf5ed
+                } else {
+                    0xf3f4f6
+                };
+                window.paint_quad(gpui::quad(
+                    bounds,
+                    px(6.),
+                    rgb(color),
+                    px(0.),
+                    rgb(color),
+                    gpui::BorderStyle::Solid,
+                ));
+                let origin = bounds.origin + point(px(LABEL_PADDING), px(4.));
+                let _ = line.paint(
+                    origin,
+                    px(LABEL_HEIGHT),
+                    gpui::TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
+                request.clone()
+            }
+        };
+        Hitbox {
+            bounds,
+            offset: self.offset,
+            request,
+        }
     }
 }
 
@@ -239,7 +371,9 @@ mod tests {
         let markdown = import_image(&path, bytes).unwrap();
         let mut session = DocumentSession::new(&path, format!("Text {markdown}"));
         session.set_selection(TextSelection::caret(0)).unwrap();
-        let saved = &sources(&session)[0].1;
+        let Source::Local(saved) = &sources(&session)[0].1 else {
+            panic!("expected local asset")
+        };
         assert_eq!(fs::read(saved).unwrap(), bytes.as_slice());
         fs::remove_file(saved).unwrap();
         fs::remove_dir(root.join("assets")).unwrap();
@@ -248,11 +382,11 @@ mod tests {
 
     #[test]
     fn preview_stays_visible_during_edits_and_disappears_in_source_mode() {
-        let mut s = DocumentSession::new(
-            "/notes/page.md",
-            "Text ![a](./one%20two.png) ![](https://example.com/a.png)",
+        let mut s = DocumentSession::new("/notes/page.md", "Text ![a](./one%20two.png)");
+        assert_eq!(
+            sources(&s),
+            vec![(5, Source::Local(PathBuf::from("/notes/one two.png")))]
         );
-        assert_eq!(sources(&s), vec![(5, PathBuf::from("/notes/one two.png"))]);
         let expected = sources(&s);
         for selection in [
             TextSelection::caret(5),

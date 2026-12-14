@@ -524,9 +524,11 @@ impl Element for EditorElement {
             window.paint_quad(selection);
         }
 
-        for (bounds, preview) in &prepaint.images {
-            let _ = window.paint_image(*bounds, Default::default(), preview.data.clone(), 0, false);
-        }
+        let images = prepaint
+            .images
+            .iter()
+            .map(|(bounds, preview)| preview.paint(*bounds, window, cx))
+            .collect();
         for line in &prepaint.lines {
             line.paint(window, cx);
         }
@@ -545,11 +547,7 @@ impl Element for EditorElement {
         let task_markers = prepaint.task_marker_hitboxes.clone();
         let link_hitboxes = prepaint.link_hitboxes.clone();
         self.editor.update(cx, |editor, _cx| {
-            editor.last_images = prepaint
-                .images
-                .iter()
-                .map(|(bounds, p)| (*bounds, p.offset))
-                .collect();
+            editor.last_images = images;
             editor.last_lines = lines;
             editor.last_task_markers = task_markers;
             editor.last_link_hitboxes = link_hitboxes;
@@ -648,7 +646,7 @@ fn measure_document(
             .filter_map(|inline| {
                 let offset = inline.source_range.start;
                 let image = loaded.get(&offset)?;
-                let preview = images::Preview::new(offset, image, wrap_width);
+                let preview = images::Preview::new(offset, image, wrap_width, window);
                 height += f32::from(preview.height());
                 Some(preview)
             })

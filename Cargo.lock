@@ -2350,6 +2350,7 @@ dependencies = [
  "image",
  "libc",
  "percent-encoding",
+ "zed-reqwest",
 ]
 
 [[package]]
@@ -7051,6 +7052,7 @@ dependencies = [
  "base64",
  "bytes",
  "encoding_rs",
+ "futures-channel",
  "futures-core",
  "futures-util",
  "h2",

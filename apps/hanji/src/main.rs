@@ -463,7 +463,8 @@ struct Hanji {
     search: Option<finder::Search>,
     closing: bool,
     marked_range: Option<Range<usize>>,
-    last_images: Vec<(Bounds<Pixels>, usize)>,
+    last_images: Vec<images::Hitbox>,
+    remote_images: images::RemoteImages,
     last_lines: Vec<LineSnapshot>,
     last_task_markers: Vec<TaskMarkerHitbox>,
     last_link_hitboxes: Vec<LinkHitbox>,
@@ -506,6 +507,7 @@ impl Hanji {
             closing: false,
             marked_range: None,
             last_images: Vec::new(),
+            remote_images: Default::default(),
             last_lines: Vec::new(),
             last_task_markers: Vec::new(),
             last_link_hitboxes: Vec::new(),
@@ -786,6 +788,7 @@ impl Hanji {
             .set_source_mode(!self.session.editor().source_mode());
         self.marked_range = None;
         self.table_cell_selection = None;
+        self.last_images.clear();
         self.last_task_markers.clear();
         self.last_link_hitboxes.clear();
         self.clear_hovered_link(cx);
@@ -1410,6 +1413,13 @@ impl Hanji {
         self.table_cell_selection = None;
         self.update_hovered_link_at_position(event.position, cx);
         if !event.modifiers.shift
+            && let Some(url) = self.image_request_at(event.position)
+        {
+            self.request_image(url, cx);
+            self.clear_hovered_link(cx);
+            return;
+        }
+        if !event.modifiers.shift
             && let Some(task_marker) = self.task_marker_at_position(event.position)
             && self.toggle_task_marker(task_marker, window, cx)
         {
@@ -1907,6 +1917,7 @@ impl Hanji {
     ) {
         self.search = None;
         self.session = session;
+        self.remote_images = Default::default();
         self.welcome_visible = false;
         self.marked_range = None;
         self.last_images.clear();
@@ -2012,12 +2023,12 @@ impl Hanji {
         position: gpui::Point<Pixels>,
         marker_mode: MarkerHitMode,
     ) -> usize {
-        if let Some((_, offset)) = self
+        if let Some(hit) = self
             .last_images
             .iter()
-            .find(|(bounds, _)| bounds_contains_point(*bounds, position))
+            .find(|hit| bounds_contains_point(hit.bounds, position))
         {
-            return *offset;
+            return hit.offset;
         }
         let Some(first_line) = self.last_lines.first() else {
             return 0;
@@ -2080,7 +2091,10 @@ impl Hanji {
         position: gpui::Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        let hovered_link_url = self.link_at_position(position).map(|link| link.url);
+        let hovered_link_url = self
+            .link_at_position(position)
+            .map(|link| link.url)
+            .or_else(|| self.image_request_at(position).map(String::from));
         if self.hovered_link_url != hovered_link_url {
             self.hovered_link_url = hovered_link_url;
             cx.notify();

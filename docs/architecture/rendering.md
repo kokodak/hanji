@@ -44,9 +44,11 @@ Projection uses source coordinates only. It knows nothing about fonts, wrapping 
 
 The app may read `hanji-markdown` projection types directly for rendering. This is a read-only adapter dependency, not a mutation path.
 
-## Local Images
+## Image Previews
 
-Image spans retain their label and destination ranges. The desktop app loads only relative file paths through a background GPUI asset. It decodes a still preview for local images up to 32 MiB and 20 million pixels, with each dimension at most 8192. The preview adds measured height below the label and maps clicks back to the source. Active spans expose literal syntax without removing the preview. Source mode suppresses the preview. Remote URLs stay offline.
+Image spans retain their label and destination ranges. A background GPUI asset loads relative files. The [remote image loader](../../apps/hanji/src/images/remote.rs) runs only after a click on a host-labeled load or retry control. The editor keeps request state and decoded previews per URL for the current document. Replacing the document drops that state. See [Remote Image Requests](../design/live-preview.md#remote-image-requests).
+
+Local and remote images share a still-image decoder. It reads at most 32 MiB plus one overflow byte and accepts images up to 20 million pixels with each dimension at most 8192. The preview adds measured height below the label and maps clicks back to the source. Active spans expose literal syntax without removing the preview. Source mode suppresses the preview.
 
 ## Derived State Rule
 

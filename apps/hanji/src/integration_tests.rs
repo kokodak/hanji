@@ -165,3 +165,53 @@ fn menu_actions_have_handlers_in_the_editor_window(cx: &mut TestAppContext) {
         }
     });
 }
+
+#[gpui::test]
+fn remote_image_in_an_untitled_document_offers_a_load_control_while_active(
+    cx: &mut TestAppContext,
+) {
+    let source = "![avatar](https://example.org/u/42?v=4)\nnext";
+    let (view, cx) = editor_window(cx, source);
+    cx.simulate_keystrokes("cmd-right");
+    view.update(cx, |view, _| {
+        let hit = &view.last_images[0];
+        assert_eq!(hit.offset, 0);
+        assert_eq!(
+            view.image_request_at(hit.bounds.center()).unwrap().as_str(),
+            "https://example.org/u/42?v=4",
+        );
+        assert!(
+            view.image_request_at(hit.bounds.center() + point(hit.bounds.size.width, px(0.)))
+                .is_none()
+        );
+        assert!(hit.bounds.bottom() < view.last_lines[1].bounds.top());
+        assert!(!view.session.is_dirty());
+    });
+    cx.simulate_keystrokes("cmd-shift-m");
+    view.update(cx, |view, _| {
+        assert!(view.last_images.is_empty());
+        assert_eq!(view.session.editor().source(), source);
+    });
+}
+
+#[gpui::test]
+#[ignore = "requires a live HTTPS connection"]
+fn clicking_load_previews_an_extensionless_github_avatar_without_editing(cx: &mut TestAppContext) {
+    let source = "![avatar](https://avatars.githubusercontent.com/u/1?v=4)\nnext";
+    let (view, cx) = editor_window(cx, source);
+    let button = view.update(cx, |view, _| {
+        let hit = &view.last_images[0];
+        assert!(hit.request.is_some());
+        hit.bounds.center()
+    });
+    cx.simulate_click(button, Default::default());
+    cx.run_until_parked();
+    view.update(cx, |view, _| {
+        let hit = &view.last_images[0];
+        assert!(hit.request.is_none());
+        assert!(hit.bounds.size.height > px(100.));
+        assert!(hit.bounds.bottom() < view.last_lines[1].bounds.top());
+        assert_eq!(view.session.editor().source(), source);
+        assert!(!view.session.is_dirty());
+    });
+}
