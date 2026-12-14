@@ -32,7 +32,7 @@ Longer or malformed delimiter runs remain source text. Styled wrappers can compo
 | Ordered lists | Number and supported delimiter followed by whitespace; marker moves to the gutter. |
 | Task lists | `[ ]`, `[x]`, or `[X]` at list-content start followed by whitespace; checkbox preview is interactive. |
 | Fenced code blocks | Closed backtick or tilde fences using at least three matching markers; content stays literal. |
-| Pipe tables | Rows associated with a valid delimiter row; cells retain source-backed ranges. |
+| Pipe tables | Rows with a valid delimiter row. Cells render inline styles, code, links and images. Colons on the delimiter select left, center or right alignment. Pipes inside recognized links, images and code spans stay in the cell. |
 
 Unclosed fences, four-space indented non-list lines and HTML comment lines are kept literal, including embedded image examples. Pending headings, incomplete tasks, mismatched fence characters, and unsupported structures remain visible source.
 

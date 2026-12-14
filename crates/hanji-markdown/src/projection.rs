@@ -309,10 +309,6 @@ impl<'a> ProjectedLine<'a> {
             return self.horizontal_rule_visible_segments_revealing_source_in(reveal_range);
         }
 
-        if matches!(self.kind, MarkdownLine::Table { .. }) {
-            return self.table_visible_segments_revealing_source_in(reveal_range);
-        }
-
         let mut segments = Vec::new();
         let mut visible_start = 0;
         let reveal_marker = self.should_reveal_marker(reveal_range);
@@ -699,42 +695,6 @@ impl<'a> ProjectedLine<'a> {
                 self.source,
                 self.range.start,
                 TextRange::new(marker_range.end, self.range.end),
-                ProjectedSegmentKind::Text,
-            );
-        }
-
-        segments
-    }
-
-    fn table_visible_segments_revealing_source_in(
-        &self,
-        _reveal_range: Option<TextRange>,
-    ) -> Vec<ProjectedVisibleSegment<'a>> {
-        let MarkdownLine::Table { role } = self.kind else {
-            return Vec::new();
-        };
-        if matches!(role, MarkdownTableLine::Delimiter) {
-            return Vec::new();
-        }
-
-        self.table_preview_visible_segments()
-    }
-
-    fn table_preview_visible_segments(&self) -> Vec<ProjectedVisibleSegment<'a>> {
-        let Some(table) = &self.table else {
-            return Vec::new();
-        };
-
-        let mut segments = Vec::new();
-        let mut visible_start = 0;
-        for cell in &table.cells {
-            push_visible_segment(
-                &mut segments,
-                self.source,
-                self.range.start,
-                &mut visible_start,
-                cell.source_outer_range,
-                cell.content_range,
                 ProjectedSegmentKind::Text,
             );
         }
@@ -1524,7 +1484,7 @@ fn project_table_line<'a>(
         .iter()
         .map(|separator| TextRange::new(range.start + separator.start, range.start + separator.end))
         .collect();
-    let cells = row
+    let cells: Vec<_> = row
         .cells
         .iter()
         .map(|cell| {
@@ -1555,14 +1515,26 @@ fn project_table_line<'a>(
         })
         .collect();
 
+    let mut inlines = Vec::new();
+    let mut style_ranges = Vec::new();
+    if role != MarkdownTableLine::Delimiter {
+        for cell in &cells {
+            let start = cell.content_range.start;
+            let end = cell.content_range.end;
+            let projection =
+                project_inlines(&source[start - range.start..end - range.start], start);
+            inlines.extend(projection.inlines);
+            style_ranges.extend(projection.style_ranges);
+        }
+    }
     ProjectedLine {
         range,
         marker_range: None,
         code_block_range: None,
         source,
         kind: MarkdownLine::Table { role },
-        inlines: Vec::new(),
-        style_ranges: Vec::new(),
+        inlines,
+        style_ranges,
         table: Some(ProjectedTableLine {
             table_range,
             column_count,
@@ -6319,6 +6291,16 @@ mod tests {
         );
     }
 
+    #[test]
+    fn table_inline_styles_do_not_cross_cell_boundaries() {
+        let d = Document::new(
+            "| A | B |\n| --- | --- |\n| **bold** | [docs](a.md) |\n| `a|b` | ![img|120](a.png) |",
+        );
+        let p = project_document(&d);
+        assert_eq!(p.lines()[2].visible_text(), "bolddocs");
+        assert_eq!(p.lines()[3].table_cells().len(), 2);
+        assert_eq!(p.lines()[3].visible_text(), "a|b![img|120]");
+    }
     #[test]
     fn keeps_table_preview_when_caret_is_inside_a_cell() {
         let source = "| Name | Status |\n| --- | --- |\n| Tables | Planned |";

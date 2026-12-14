@@ -544,3 +544,16 @@ fn rectangular_cut_clears_selected_cells_without_removing_structure(cx: &mut Tes
     cx.simulate_keystrokes("cmd-z");
     view.update(cx, |v, _| assert_eq!(v.session.editor().source(), source));
 }
+
+#[gpui::test]
+fn table_cells_keep_link_targets_and_sized_images(cx: &mut TestAppContext) {
+    let source = "| A | B |\n| --- | ---: |\n| [site](https://example.org) | ![logo|120](https://example.org/pic) |";
+    let (view, cx) = editor_window(cx, source);
+    view.update(cx, |v, _| {
+        assert_eq!(v.last_link_hitboxes.len(), 1);
+        let hit = &v.last_images[0];
+        assert_eq!(hit.bounds.size.width, px(120.));
+        assert!(hit.bounds.right() > v.last_lines[2].bounds.right() - px(12.));
+        assert!(hit.bounds.bottom() < v.last_lines[2].bounds.bottom());
+    });
+}

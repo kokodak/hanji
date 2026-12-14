@@ -78,6 +78,7 @@ struct MeasuredTableLineLayout {
 
 #[derive(Clone)]
 struct MeasuredTableCellLayout {
+    alignment: f32,
     source_range: TextRange,
     source_outer_range: TextRange,
     lines: Vec<MeasuredTableCellLineLayout>,
@@ -85,6 +86,8 @@ struct MeasuredTableCellLayout {
 
 #[derive(Clone)]
 struct MeasuredTableCellLineLayout {
+    previews: Vec<images::Preview>,
+    text_height: Pixels,
     source_range: TextRange,
     layout: WrappedLine,
     height: Pixels,
@@ -298,7 +301,12 @@ impl Element for EditorElement {
                     point(bounds.left(), bounds.top() + px(top)),
                     size(bounds.size.width, px(0.0)),
                 );
-                let cells = table_cell_layouts(&visible_segments, table_layout, row_layout_bounds);
+                let cells = table_cell_layouts(
+                    &visible_segments,
+                    table_layout,
+                    row_layout_bounds,
+                    &mut images,
+                );
                 let column_count = table_layout.column_count;
                 let row_height = table_layout.row_height;
                 let container_bounds = Bounds::new(
@@ -320,6 +328,24 @@ impl Element for EditorElement {
                     container_bounds,
                     cells,
                 ));
+                let snapshot = lines.last().unwrap();
+                link_hitboxes.extend(link_hitboxes_for_segments(
+                    &projection,
+                    &visible_segments,
+                    snapshot,
+                    line.source,
+                    line.range.start,
+                ));
+                for segment in &visible_segments {
+                    if segment.kind == ProjectedSegmentKind::CodeContent {
+                        code_backgrounds.extend(
+                            snapshot
+                                .source_range_bounds(segment.source_range, px(0.))
+                                .into_iter()
+                                .map(|b| fill(b, rgba(0x25231f2a))),
+                        );
+                    }
+                }
                 top += f32::from(row_height);
                 continue;
             }
@@ -611,11 +637,36 @@ fn measure_document(
     let mut lines = Vec::with_capacity(projection.lines().len());
     let mut language = None;
 
-    for line in projection.lines() {
+    let mut alignments = Vec::new();
+    for (index, line) in projection.lines().iter().enumerate() {
         let presentation = projected_presentation(line);
         let mut visible_segments = line.visible_segments_revealing_source_in(Some(selection));
         if matches!(line.kind, MarkdownLine::Table { .. }) {
+            if matches!(
+                line.kind,
+                MarkdownLine::Table {
+                    role: MarkdownTableLine::Header
+                }
+            ) {
+                let delimiter = &projection.lines()[index + 1];
+                alignments = delimiter
+                    .table_cells()
+                    .iter()
+                    .map(|cell| {
+                        let marker =
+                            &document.source()[cell.content_range.start..cell.content_range.end];
+                        match (marker.starts_with(':'), marker.ends_with(':')) {
+                            (true, true) => 0.5,
+                            (false, true) => 1.,
+                            _ => 0.,
+                        }
+                    })
+                    .collect();
+            }
             let table_layout = measure_table_line(
+                editor,
+                loaded,
+                &alignments,
                 line,
                 &visible_segments,
                 line.table_column_count().unwrap_or(1).max(1),
@@ -747,6 +798,9 @@ fn horizontal_rule_quad(bounds: Bounds<Pixels>) -> PaintQuad {
 }
 
 fn measure_table_line(
+    editor: &Hanji,
+    loaded: &images::LoadedImages,
+    alignments: &[f32],
     line: &ProjectedLine<'_>,
     visible_segments: &[ProjectedVisibleSegment<'_>],
     column_count: usize,
@@ -784,17 +838,43 @@ fn measure_table_line(
             let lines = table_cell_line_ranges(line, source_cell)
                 .into_iter()
                 .map(|source_range| {
-                    let line_segments = table_cell_visible_segments(source_range, visible_segments);
+                    let previews: Vec<_> = line
+                        .inlines
+                        .iter()
+                        .filter(|i| {
+                            i.source_range.start >= source_range.start
+                                && i.source_range.end <= source_range.end
+                        })
+                        .filter_map(|i| {
+                            let image = loaded.get(&i.source_range.start)?;
+                            Some(images::Preview::new(
+                                i,
+                                editor,
+                                image,
+                                content_width,
+                                window,
+                            ))
+                        })
+                        .collect();
+                    let mut line_segments =
+                        table_cell_visible_segments(source_range, visible_segments);
+                    images::hide_preview_sources(&mut line_segments, &previews);
                     let text: SharedString = visible_text_from_segments(&line_segments).into();
                     let runs = line_text_runs(&line_segments, presentation, text_style);
                     let layout =
                         shape_wrapped_line(text, presentation, &runs, content_width, window);
-                    let height = layout
-                        .size(px(presentation.line_height))
-                        .height
-                        .max(px(presentation.line_height));
-
+                    let text_height = if line_segments.is_empty() && !previews.is_empty() {
+                        px(0.)
+                    } else {
+                        layout
+                            .size(px(presentation.line_height))
+                            .height
+                            .max(px(presentation.line_height))
+                    };
+                    let height = previews.iter().fold(text_height, |sum, p| sum + p.height());
                     MeasuredTableCellLineLayout {
+                        previews,
+                        text_height,
                         source_range,
                         layout,
                         height,
@@ -803,6 +883,7 @@ fn measure_table_line(
                 .collect();
 
             MeasuredTableCellLayout {
+                alignment: alignments.get(column).copied().unwrap_or(0.),
                 source_range: source_cell.content_range,
                 source_outer_range: source_cell.source_outer_range,
                 lines,
@@ -829,6 +910,7 @@ fn table_cell_layouts<'a>(
     visible_segments: &[ProjectedVisibleSegment<'a>],
     measured: &MeasuredTableLineLayout,
     row_bounds: Bounds<Pixels>,
+    images: &mut Vec<(Bounds<Pixels>, images::Preview)>,
 ) -> Vec<TableCellLayout<'a>> {
     let cell_width = row_bounds.size.width / measured.column_count as f32;
     let content_width = (cell_width - px(TABLE_TEXT_HORIZONTAL_INSET * 2.0)).max(px(1.0));
@@ -844,17 +926,27 @@ fn table_cell_layouts<'a>(
                 .lines
                 .iter()
                 .map(|measured_line| {
+                    let shift = |width: Pixels| {
+                        (content_width - width).max(px(0.)) * measured_cell.alignment
+                    };
+                    let dx = shift(measured_line.layout.size(px(LINE_HEIGHT)).width);
                     let bounds = Bounds::new(
-                        point(content_left, line_top),
-                        size(content_width, measured_line.height),
+                        point(content_left + dx, line_top),
+                        size(content_width - dx, measured_line.height),
                     );
+                    let mut segments =
+                        table_cell_visible_segments(measured_line.source_range, visible_segments);
+                    images::hide_preview_sources(&mut segments, &measured_line.previews);
+                    let mut y = line_top + measured_line.text_height + px(6.);
+                    for preview in &measured_line.previews {
+                        let origin = point(content_left + shift(preview.size.width), y);
+                        images.push((Bounds::new(origin, preview.size), preview.clone()));
+                        y += preview.height();
+                    }
                     line_top += measured_line.height;
                     TableCellLineLayout {
                         source_range: measured_line.source_range,
-                        visible_segments: table_cell_visible_segments(
-                            measured_line.source_range,
-                            visible_segments,
-                        ),
+                        visible_segments: segments,
                         layout: measured_line.layout.clone(),
                         bounds,
                     }
@@ -1690,7 +1782,7 @@ fn link_hitboxes_for_segments(
             continue;
         };
 
-        for bounds in line.wrapped_range_bounds(segment.visible_range, px(2.0)) {
+        for bounds in line.source_range_bounds(segment.source_range, px(2.0)) {
             hitboxes.push(LinkHitbox {
                 bounds,
                 url: url.to_string(),
