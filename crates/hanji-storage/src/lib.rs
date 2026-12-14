@@ -50,6 +50,18 @@ impl DocumentSession {
         &self.editor
     }
 
+    pub fn on_disk(&self) -> bool {
+        self.on_disk
+    }
+
+    pub fn disk_changed(&self) -> io::Result<bool> {
+        match fs::read(&self.path) {
+            Ok(bytes) => Ok(!self.on_disk || bytes != self.saved_text.as_bytes()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(self.on_disk),
+            Err(e) => Err(e),
+        }
+    }
+
     pub fn is_dirty(&self) -> bool {
         self.editor.source() != self.saved_text
     }

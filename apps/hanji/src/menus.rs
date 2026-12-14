@@ -21,6 +21,8 @@ pub(super) fn app_menus() -> Vec<Menu> {
                 MenuItem::action("Close", CloseDocument),
                 MenuItem::action("Save", Save),
                 MenuItem::action("Save As…", SaveAs),
+                MenuItem::action("Toggle Auto Save", ToggleAutosave),
+                MenuItem::action("Reload from Disk…", ReloadDocument),
             ],
         },
         Menu {

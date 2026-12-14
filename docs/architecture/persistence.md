@@ -56,6 +56,10 @@ Pasting raster image data or dropping raster files creates new files in `assets/
 
 Hanji reads and writes the whole file.
 
+## File Monitoring and Auto Save
+
+The desktop window checks the modification timestamp and length of saved files once per second and compares the file with the saved baseline on a change. External edits never replace the open document automatically. Reload prompts before discarding local edits. Auto Save is off by default and applies to previously saved documents in this window after two idle seconds. Composition, conflicts, and unsaved new paths suspend automatic writes. The normal save path always compares file bytes before writing.
+
 ## Recovery
 
 The desktop app checkpoints unsaved drafts in a private Hanji application support directory. Each window holds a lock. The journal records the original path, saved baseline and current source so restoring retains conflict detection. A checkpoint replaces its predecessor atomically. Saving, undoing to the baseline or explicitly discarding a document clears its checkpoint. The latest edits since the previous checkpoint can be lost on abrupt exit.

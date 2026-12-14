@@ -6,6 +6,10 @@ use std::sync::Arc;
 pub(super) struct Persistence {
     draft: Option<Arc<Recovery>>,
     checkpoint: Option<u64>,
+    pub(super) autosave: bool,
+    pub(super) external: bool,
+    pub(super) last_change: Option<Instant>,
+    observed: Option<Option<(SystemTime, u64)>>,
 }
 
 fn recovery_root() -> Option<PathBuf> {
@@ -60,7 +64,10 @@ impl Hanji {
         cx.spawn_in(window, async move |view, cx| {
             loop {
                 Timer::after(Duration::from_secs(1)).await;
-                let Ok(job) = view.update_in(cx, |editor, _, cx| editor.checkpoint(cx)) else {
+                let Ok(job) = view.update_in(cx, |editor, window, cx| {
+                    editor.poll_file(window, cx);
+                    editor.checkpoint(cx)
+                }) else {
                     break;
                 };
                 if let Some(job) = job
@@ -104,5 +111,113 @@ impl Hanji {
         {
             self.status_message = Some("Could not remove recovery draft.".into());
         }
+    }
+}
+
+impl Persistence {
+    pub(super) fn reset_watch(&mut self) {
+        self.external = false;
+        self.observed = None;
+        self.last_change = None;
+    }
+}
+
+impl Hanji {
+    pub(super) fn toggle_autosave(
+        &mut self,
+        _: &ToggleAutosave,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.persistence.autosave = !self.persistence.autosave;
+        self.persistence.last_change = Some(Instant::now());
+        self.status_message = Some(
+            if self.persistence.autosave {
+                "Auto Save on for saved documents."
+            } else {
+                "Auto Save off."
+            }
+            .into(),
+        );
+        cx.notify();
+    }
+
+    pub(super) fn poll_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.session.on_disk() || self.closing {
+            return;
+        }
+        let stamp = std::fs::metadata(self.session.path())
+            .ok()
+            .and_then(|m| Some((m.modified().ok()?, m.len())));
+        if self.persistence.observed != Some(stamp) {
+            self.persistence.observed = Some(stamp);
+            let changed = self.session.disk_changed().unwrap_or(true);
+            if self.persistence.external != changed {
+                self.persistence.external = changed;
+                self.status_message =
+                    changed.then(|| "Reload from Disk or Save As to keep a copy.".into());
+                cx.notify();
+            }
+        }
+        if self.persistence.autosave
+            && !self.persistence.external
+            && self.marked_range.is_none()
+            && self.session.is_dirty()
+            && self
+                .persistence
+                .last_change
+                .is_some_and(|t| t.elapsed() >= Duration::from_secs(2))
+        {
+            self.persistence.last_change = None;
+            self.save(&Save, window, cx);
+            if self.session.is_dirty() {
+                self.persistence.autosave = false;
+            }
+        }
+    }
+
+    pub(super) fn reload_document(
+        &mut self,
+        _: &ReloadDocument,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.session.on_disk() {
+            return;
+        }
+        let revision = self.session.revision();
+        let path = self.session.path().to_owned();
+        let prompt = self.session.is_dirty().then(|| {
+            window.prompt(
+                PromptLevel::Warning,
+                "Discard unsaved changes and reload?",
+                Some(&document_path_label(&path)),
+                &[PromptButton::cancel("Cancel"), PromptButton::new("Reload")],
+                cx,
+            )
+        });
+        cx.spawn_in(window, async move |view, cx| {
+            if let Some(prompt) = prompt
+                && !matches!(prompt.await, Ok(1))
+            {
+                return;
+            }
+            let _ = view.update_in(cx, |v, window, cx| {
+                if v.session.path() != path || v.session.revision() != revision {
+                    return;
+                }
+                match DocumentSession::open(path) {
+                    Ok(mut session) => {
+                        session.set_source_mode(v.session.editor().source_mode());
+                        v.replace_session(session, window, cx);
+                    }
+                    Err(e) => {
+                        v.status_message = Some(format!("Reload failed: {e}"));
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
     }
 }

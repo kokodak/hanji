@@ -557,3 +557,32 @@ fn table_cells_keep_link_targets_and_sized_images(cx: &mut TestAppContext) {
         assert!(hit.bounds.bottom() < v.last_lines[2].bounds.bottom());
     });
 }
+
+#[gpui::test]
+fn autosave_waits_for_idle_and_stops_on_external_changes(cx: &mut TestAppContext) {
+    let path = env::temp_dir().join(format!("hanji-poll-{}.md", process::id()));
+    std::fs::write(&path, "base").unwrap();
+    let (view, cx) = editor_window(cx, "");
+    view.update_in(cx, |v, w, c| {
+        v.replace_session(DocumentSession::open(&path).unwrap(), w, c)
+    });
+    cx.simulate_input("a");
+    cx.dispatch_action(ToggleAutosave);
+    view.update_in(cx, |v, w, c| {
+        v.poll_file(w, c);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "base");
+        v.persistence.last_change = Some(Instant::now() - Duration::from_secs(3));
+        v.poll_file(w, c);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "abase");
+    });
+    cx.simulate_input("b");
+    std::fs::write(&path, "external edit").unwrap();
+    view.update_in(cx, |v, w, c| {
+        v.persistence.last_change = Some(Instant::now() - Duration::from_secs(3));
+        v.poll_file(w, c);
+        assert!(v.persistence.external);
+        assert!(v.session.is_dirty());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "external edit");
+    });
+    std::fs::remove_file(path).unwrap();
+}

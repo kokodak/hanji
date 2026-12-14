@@ -439,6 +439,8 @@ actions!(
         ReplaceAll,
         ToggleSource,
         ToggleOutline,
+        ToggleAutosave,
+        ReloadDocument,
         InsertTable,
         TableAddRow,
         TableRemoveRow,
@@ -1108,6 +1110,7 @@ impl Hanji {
 
         match self.session.save() {
             Ok(()) => {
+                self.persistence.reset_watch();
                 self.status_message = Some("Saved.".to_string());
                 self.clear_recovery();
                 self.last_edited_at = SystemTime::now();
@@ -1200,6 +1203,7 @@ impl Hanji {
                     match editor.session.save_as(path) {
                         Ok(()) => {
                             editor.welcome_visible = false;
+                            editor.persistence.reset_watch();
                             editor.status_message = Some("Saved.".to_string());
                             editor.clear_recovery();
                             editor.last_edited_at = SystemTime::now();
@@ -1973,6 +1977,7 @@ impl Hanji {
     ) {
         self.search = None;
         self.clear_recovery();
+        self.persistence.reset_watch();
         self.session = session;
         self.remote_images = Default::default();
         self.welcome_visible = false;
@@ -2265,6 +2270,7 @@ impl Hanji {
     }
 
     fn document_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.persistence.last_change = Some(Instant::now());
         if !self.session.is_dirty() {
             self.clear_recovery();
         }
@@ -2304,6 +2310,11 @@ impl Hanji {
             self.document_label()
         };
 
+        if self.persistence.external {
+            status_detail.push_str(" · Changed on disk");
+        } else if self.persistence.autosave && self.session.on_disk() {
+            status_detail.push_str(" · Auto Save");
+        }
         if self.session.editor().source_mode() {
             status_detail.push_str(" · Source");
         }
@@ -2929,6 +2940,8 @@ impl Render for Hanji {
             .on_action(cx.listener(Self::replace_one))
             .on_action(cx.listener(Self::replace_all))
             .on_action(cx.listener(Self::toggle_outline))
+            .on_action(cx.listener(Self::toggle_autosave))
+            .on_action(cx.listener(Self::reload_document))
             .on_action(cx.listener(Self::insert_table))
             .on_action(cx.listener(|view, _: &TableAddRow, window, cx| {
                 view.edit_table(TableAction::AddRow, window, cx);

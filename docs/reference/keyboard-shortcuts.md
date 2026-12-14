@@ -15,6 +15,8 @@ The desktop app binds these shortcuts in [`main.rs`](../../apps/hanji/src/main.r
 | Close document | ⌘ W |
 | Quit | ⌘ Q |
 
+The File menu also offers **Toggle Auto Save** and **Reload from Disk…**. Auto Save starts off in each window and saves existing files after two idle seconds. Unsaved drafts are checkpointed separately for recovery on the next launch.
+
 ## Find and Replace
 
 | Action | Shortcut |
