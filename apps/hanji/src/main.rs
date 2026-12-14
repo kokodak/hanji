@@ -464,6 +464,8 @@ struct Hanji {
     closing: bool,
     marked_range: Option<Range<usize>>,
     last_images: Vec<images::Hitbox>,
+    image_resize: Option<images::Resize>,
+    hovered_image: Option<(usize, bool)>,
     remote_images: images::RemoteImages,
     last_lines: Vec<LineSnapshot>,
     last_task_markers: Vec<TaskMarkerHitbox>,
@@ -507,6 +509,8 @@ impl Hanji {
             closing: false,
             marked_range: None,
             last_images: Vec::new(),
+            image_resize: None,
+            hovered_image: None,
             remote_images: Default::default(),
             last_lines: Vec::new(),
             last_task_markers: Vec::new(),
@@ -796,7 +800,7 @@ impl Hanji {
             .set_source_mode(!self.session.editor().source_mode());
         self.marked_range = None;
         self.table_cell_selection = None;
-        self.last_images.clear();
+        self.clear_image_layout();
         self.last_task_markers.clear();
         self.last_link_hitboxes.clear();
         self.clear_hovered_link(cx);
@@ -1419,7 +1423,10 @@ impl Hanji {
         window.focus(&self.focus_handle);
         self.marked_range = None;
         self.table_cell_selection = None;
-        self.update_hovered_link_at_position(event.position, cx);
+        self.update_hover_at_position(event.position, cx);
+        if !event.modifiers.shift && self.begin_image_resize(event.position, cx) {
+            return;
+        }
         if !event.modifiers.shift
             && let Some(hit) = self.image_at(event.position)
         {
@@ -1477,10 +1484,14 @@ impl Hanji {
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         if event.pressed_button != Some(MouseButton::Left) {
-            self.update_hovered_link_at_position(event.position, cx);
+            self.update_hover_at_position(event.position, cx);
             return;
         }
 
+        if self.image_resize.is_some() {
+            self.drag_image(event.position, cx);
+            return;
+        }
         self.clear_hovered_link(cx);
 
         if !self.is_selecting {
@@ -1521,11 +1532,12 @@ impl Hanji {
         );
     }
 
-    fn on_mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_mouse_up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_image_resize(event, window, cx);
         self.is_selecting = false;
         self.selection_drag_origin = None;
         self.selection_drag_cell_origin = None;
-        self.update_hovered_link_at_position(event.position, cx);
+        self.update_hover_at_position(event.position, cx);
     }
 
     fn move_caret(&mut self, offset: usize, cx: &mut Context<Self>) {
@@ -1937,7 +1949,7 @@ impl Hanji {
         self.remote_images = Default::default();
         self.welcome_visible = false;
         self.marked_range = None;
-        self.last_images.clear();
+        self.clear_image_layout();
         self.last_lines.clear();
         self.last_task_markers.clear();
         self.last_link_hitboxes.clear();
@@ -2103,11 +2115,16 @@ impl Hanji {
             .cloned()
     }
 
-    fn update_hovered_link_at_position(
-        &mut self,
-        position: gpui::Point<Pixels>,
-        cx: &mut Context<Self>,
-    ) {
+    fn update_hover_at_position(&mut self, position: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        let hovered_image = self.last_images.iter().find_map(|hit| {
+            let handle = hit.on_handle(position);
+            (handle || bounds_contains_point(hit.bounds, position))
+                .then_some((hit.range.start, handle))
+        });
+        if self.hovered_image != hovered_image {
+            self.hovered_image = hovered_image;
+            cx.notify();
+        }
         let hovered_link_url = self
             .link_at_position(position)
             .map(|link| link.url)
@@ -2220,7 +2237,7 @@ impl Hanji {
     }
 
     fn document_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.last_images.clear();
+        self.clear_image_layout();
         self.welcome_visible = false;
         self.status_message = None;
         self.last_edited_at = SystemTime::now();
@@ -2771,7 +2788,14 @@ impl Render for Hanji {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let status_detail: SharedString = self.status_detail().into();
         let last_edited_label: SharedString = format_last_edited_time(self.last_edited_at).into();
-        let editor_cursor = editor_cursor_style(self.hovered_link_url.is_some());
+        let editor_cursor =
+            if self.image_resize.is_some() || matches!(self.hovered_image, Some((_, true))) {
+                CursorStyle::ResizeUpLeftDownRight
+            } else if self.hovered_image.is_some() && self.hovered_link_url.is_none() {
+                CursorStyle::Arrow
+            } else {
+                editor_cursor_style(self.hovered_link_url.is_some())
+            };
         let mut body = div().flex().flex_1().min_h(px(0.0)).w_full();
 
         if self.file_browser_visible || self.file_browser_width > FILE_BROWSER_ANIMATION_EPSILON {
@@ -2804,6 +2828,12 @@ impl Render for Hanji {
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
                     .on_mouse_move(cx.listener(Self::on_mouse_move))
                     .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+                    .on_mouse_up_out(MouseButton::Left, cx.listener(Self::finish_image_resize))
+                    .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
+                        if !hovered && view.hovered_image.take().is_some() {
+                            cx.notify();
+                        }
+                    }))
                     .child(
                         div()
                             .id("document-last-edited")

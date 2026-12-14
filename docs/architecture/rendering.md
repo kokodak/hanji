@@ -50,6 +50,8 @@ Image spans retain their label and destination ranges. A background GPUI asset l
 
 Local and remote images share a still-image decoder. It reads at most 32 MiB plus one overflow byte and accepts images up to 20 million pixels with each dimension at most 8192. The renderer excludes preview source ranges from text shaping and hit testing unless a selection endpoint lies inside a span. An image-only row takes the height of its previews and spacing. The image bounds map back to source edges. Source mode suppresses the preview.
 
+[Image sizing](../../apps/hanji/src/images/resize.rs) uses the decoded aspect ratio and available line width. The preview reads the optional width from the Markdown projection. A drag overrides that width for one source range during layout. Releasing the mouse commits one text edit if the document revision still matches.
+
 ## Derived State Rule
 
 Layout snapshots, hitboxes, and projections are caches. They must be invalidated or rebuilt when their source, selection, viewport, wrap width, or style inputs change. They are never serialized as document state.

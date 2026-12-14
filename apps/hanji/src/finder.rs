@@ -102,6 +102,10 @@ impl Hanji {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.image_resize.take().is_some() {
+            cx.notify();
+            return;
+        }
         if self.search.take().is_some() {
             window.focus(&self.focus_handle);
             cx.notify();

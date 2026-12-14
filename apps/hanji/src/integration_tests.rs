@@ -294,6 +294,87 @@ fn double_clicking_an_image_reveals_just_its_source(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn resize_only_the_dragged_image_and_undo_once(cx: &mut TestAppContext) {
+    let source = "![chart](https://example.org/a?q=1)\n![](https://example.org/a?q=1)";
+    let (view, cx) = editor_window(cx, source);
+    let handle = view.update(cx, |view, _| {
+        let hit = &view.last_images[0];
+        assert_eq!(hit.bounds.size, size(px(320.), px(320.)));
+        hit.bounds.bottom_right() - point(px(8.), px(8.))
+    });
+    cx.simulate_mouse_move(handle, None, Default::default());
+    cx.simulate_mouse_down(handle, MouseButton::Left, Default::default());
+    let target = handle - point(px(140.), px(140.));
+    cx.simulate_mouse_move(
+        handle - point(px(60.), px(60.)),
+        MouseButton::Left,
+        Default::default(),
+    );
+    cx.simulate_mouse_move(target, MouseButton::Left, Default::default());
+    view.update(cx, |view, _| {
+        assert_eq!(view.last_images[0].bounds.size, size(px(180.), px(180.)));
+        assert_eq!(view.last_images[1].bounds.size, size(px(320.), px(320.)));
+        assert_eq!(view.session.editor().source(), source);
+        assert!(!view.session.is_dirty());
+    });
+    cx.simulate_mouse_up(target, MouseButton::Left, Default::default());
+    let resized = source.replace("chart", "chart|180");
+    view.update(cx, |view, _| {
+        assert_eq!(view.session.editor().source(), resized);
+        assert_eq!(view.last_lines[0].visible_len, 0);
+        assert_eq!(view.last_images[0].bounds.size.width, px(180.));
+        assert!(view.session.is_dirty());
+    });
+    cx.simulate_keystrokes("cmd-z");
+    view.update(cx, |view, _| {
+        assert_eq!(view.session.editor().source(), source);
+        assert_eq!(view.last_images[0].bounds.size.width, px(320.));
+        assert!(!view.session.is_dirty());
+    });
+    cx.simulate_keystrokes("cmd-shift-z");
+    view.update(cx, |view, _| {
+        assert_eq!(view.session.editor().source(), resized)
+    });
+}
+
+#[gpui::test]
+fn resize_an_existing_width_or_cancel_before_release(cx: &mut TestAppContext) {
+    let source = "![|120](https://example.org/a)";
+    let (view, cx) = editor_window(cx, source);
+    let handle = view.update(cx, |view, _| {
+        let hit = &view.last_images[0];
+        assert_eq!(hit.bounds.size.width, px(120.));
+        hit.bounds.bottom_right() - point(px(8.), px(8.))
+    });
+    cx.simulate_click(handle, Default::default());
+    cx.simulate_mouse_down(handle, MouseButton::Left, Default::default());
+    let smaller = handle - point(px(100.), px(0.));
+    cx.simulate_mouse_move(smaller, MouseButton::Left, Default::default());
+    view.update(cx, |view, _| {
+        assert_eq!(view.last_images[0].bounds.size.width, px(80.))
+    });
+    cx.simulate_keystrokes("escape");
+    cx.simulate_mouse_up(smaller, MouseButton::Left, Default::default());
+    view.update(cx, |view, _| {
+        assert_eq!(view.last_images[0].bounds.size.width, px(120.));
+        assert_eq!(view.session.editor().source(), source);
+        assert!(!view.session.is_dirty());
+    });
+    cx.simulate_mouse_down(handle, MouseButton::Left, Default::default());
+    let larger = handle + point(px(0.), px(100.));
+    cx.simulate_mouse_move(larger, MouseButton::Left, Default::default());
+    cx.simulate_mouse_up(larger, MouseButton::Left, Default::default());
+    view.update(cx, |view, _| {
+        assert_eq!(
+            view.session.editor().source(),
+            "![|220](https://example.org/a)"
+        );
+        assert_eq!(view.last_images[0].bounds.size.width, px(220.));
+        assert_eq!(view.last_lines[0].visible_len, 0);
+    });
+}
+
+#[gpui::test]
 fn typing_an_image_opener_repeatedly_keeps_the_editor_responsive(cx: &mut TestAppContext) {
     let (view, cx) = editor_window(cx, "");
     cx.simulate_keystrokes("cmd-n");

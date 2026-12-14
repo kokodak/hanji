@@ -46,6 +46,10 @@ This makes edge clicks select the Markdown span boundary while interior editing 
 - Raw URLs add link presentation without inserting or hiding source.
 - Escapes hide the backslash while inactive and reveal it with muted syntax styling when active.
 
+## Image Size
+
+Each image occurrence can have a display width. Resizing preserves the aspect ratio and leaves the image file and URL untouched. A drag changes the preview immediately. Releasing the mouse commits one undoable edit to the label. Canceling restores the previous size without touching the document.
+
 ## Remote Image Requests
 
 Live preview automatically requests each complete, supported HTTPS image URL in the open document, including when opening a file or finishing an edit. This can disclose the reader's IP address and the requested URL to the image host, including tracking URLs in untrusted documents. Source mode starts no image requests. Repeated references share one request. Failures wait for an explicit retry.

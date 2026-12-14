@@ -639,11 +639,7 @@ fn measure_document(
             .filter_map(|inline| {
                 let image = loaded.get(&inline.source_range.start)?;
                 Some(images::Preview::new(
-                    inline.source_range,
-                    selection,
-                    image,
-                    wrap_width,
-                    window,
+                    inline, editor, image, wrap_width, window,
                 ))
             })
             .collect();

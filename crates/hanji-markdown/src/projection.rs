@@ -164,6 +164,25 @@ pub struct ProjectedInline<'a> {
     pub style_markers: Option<MarkdownMarkerRanges>,
 }
 
+impl ProjectedInline<'_> {
+    /// The optional display width in pixels and the range of its `|width` suffix.
+    pub fn image_width(&self) -> Option<(u32, TextRange)> {
+        if !matches!(self.kind, MarkdownInline::Image { .. }) {
+            return None;
+        }
+        let (label, width) = self.content.rsplit_once('|')?;
+        if is_escaped(self.content, label.len()) || !width.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let pixels = width.parse::<u32>().ok()?;
+        let suffix = TextRange::new(
+            self.content_range.start + label.len(),
+            self.content_range.end,
+        );
+        (pixels > 0).then_some((pixels, suffix))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectedLine<'a> {
     pub range: TextRange,
@@ -5509,6 +5528,34 @@ mod tests {
                 source
             );
             assert_eq!(line.visible_to_source_caret_offset(2), 2);
+        }
+    }
+
+    #[test]
+    fn only_image_labels_with_a_final_unescaped_positive_width_have_a_size() {
+        for label in ["|320", "chart|320", "a|b|320", "📷|320"] {
+            let source = format!("Before ![{label}](chart.png) after");
+            let document = Document::new(&source);
+            let projection = project_document(&document);
+            let image = &projection.lines()[0].inlines[1];
+            let (width, suffix) = image.image_width().unwrap();
+            assert_eq!(width, 320);
+            assert_eq!(&source[suffix.start..suffix.end], "|320");
+        }
+        for source in [
+            "[link|45](url)",
+            "![alt|](a.png)",
+            "![alt|0](a.png)",
+            "![alt|+2](a.png)",
+            "![alt|2px](a.png)",
+            r"![alt\|42](a.png)",
+            "![alt|4294967296](a.png)",
+        ] {
+            assert_eq!(
+                project_document(&Document::new(source)).lines()[0].inlines[0].image_width(),
+                None,
+                "{source}"
+            );
         }
     }
 

@@ -41,6 +41,8 @@ Pending headings, incomplete tasks, unclosed fences, mismatched fence characters
 - A caret or selection inside recognized syntax reveals its source markers.
 - Hover does not reveal markers.
 - Relative images load from the document directory. Click a preview to select its Markdown as a unit or double-click to edit the label and destination. Arrow keys move past the image. Backspace immediately after an image selects it before deletion. Source mode shows the original Markdown.
+- Drag the bottom-right handle to resize a preview. Press Escape to cancel. Default sizing fits the image within the text area and 320 px of height without upscaling. The range is 25% to 200% of that size, limited by the available width.
+- Hanji stores the width in pixels as a final `|number` in the label, for example `![chart|320](plot.png)` or `![|180](plot.png)`. Remove the suffix to restore default sizing. Escape a literal suffix as `\|320`. Other Markdown readers may show the suffix as part of the alternative text.
 - HTTPS images load automatically in live preview, including in untitled documents. Opening a document can reveal your IP address and the requested URL to image hosts. The URL can include a query and need not have a file extension. The preview requires a direct HTTPS response on the default port from a domain name. Credentials, IP literals, local hostnames, private addresses, and redirects are unsupported. A failed request offers a retry.
 - Paste an image or drop raster files into a named document to insert relative links to new `assets/` files. Clipboard text takes precedence when present.
 - Links reveal their complete source when active.

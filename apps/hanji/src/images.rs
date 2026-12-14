@@ -1,8 +1,11 @@
 mod remote;
+mod resize;
+pub(super) use resize::Resize;
+use resize::Sizing;
 
 use super::*;
 use gpui::{Asset, RenderImage, Size};
-use hanji_markdown::{MarkdownInline, ProjectedVisibleSegment};
+use hanji_markdown::{MarkdownInline, ProjectedInline, ProjectedVisibleSegment};
 pub(super) use remote::RemoteImages;
 use reqwest::Url;
 use std::{collections::HashMap, fs, io::Read, sync::Arc};
@@ -151,6 +154,7 @@ pub(super) struct Hitbox {
     pub bounds: Bounds<Pixels>,
     pub range: TextRange,
     pub request: Option<Url>,
+    sizing: Option<Sizing>,
 }
 
 #[derive(Clone)]
@@ -164,6 +168,8 @@ pub(super) struct Preview {
     pub range: TextRange,
     pub hidden_source: bool,
     selected: bool,
+    resizing: bool,
+    sizing: Option<Sizing>,
     content: Content,
     pub size: Size<Pixels>,
 }
@@ -173,21 +179,37 @@ const LABEL_PADDING: f32 = 10.;
 
 impl Preview {
     pub fn new(
-        range: TextRange,
-        selection: TextRange,
+        inline: &ProjectedInline<'_>,
+        editor: &Hanji,
         image: &Image,
         width: Pixels,
         window: &Window,
     ) -> Self {
-        let (content, size) = match image {
+        let range = inline.source_range;
+        let selection = editor.session.editor().selection().range();
+        let draft = editor
+            .image_resize
+            .as_ref()
+            .and_then(|r| r.width_for(range));
+        let (content, size, sizing) = match image {
             Image::Ready(data) => {
                 let size = data.size(0);
-                let w = size.width.0.max(1) as f32;
-                let h = size.height.0.max(1) as f32;
-                let scale = 1_f32.min(f32::from(width) / w).min(320. / h);
+                let saved = inline.image_width();
+                let suffix = saved
+                    .map_or(TextRange::caret(inline.content_range.end), |(_, range)| {
+                        range
+                    });
+                let sizing = Sizing::new(
+                    size.width.0.max(1) as f32,
+                    size.height.0.max(1) as f32,
+                    f32::from(width),
+                    suffix,
+                );
+                let width = draft.or_else(|| saved.map(|(value, _)| value as f32));
                 (
                     Content::Raster(data.clone()),
-                    gpui::size(px(w * scale), px(h * scale)),
+                    sizing.size(width),
+                    Some(sizing),
                 )
             }
             Image::Message(text, request) => {
@@ -215,6 +237,7 @@ impl Preview {
                 (
                     Content::Label(line, request.clone()),
                     gpui::size(size.width + px(2. * LABEL_PADDING), size.height + px(8.)),
+                    None,
                 )
             }
         };
@@ -223,6 +246,8 @@ impl Preview {
             range,
             hidden_source: !inside(selection.start) && !inside(selection.end),
             selected: selection.start <= range.start && range.end <= selection.end,
+            resizing: draft.is_some(),
+            sizing,
             content,
             size,
         }
@@ -264,7 +289,7 @@ impl Preview {
                 request.clone()
             }
         };
-        if self.selected {
+        if self.selected || self.resizing {
             window.paint_quad(gpui::quad(
                 bounds,
                 px(0.),
@@ -274,11 +299,22 @@ impl Preview {
                 gpui::BorderStyle::Solid,
             ));
         }
-        Hitbox {
+        let hit = Hitbox {
             bounds,
             range: self.range,
             request,
+            sizing: self.sizing,
+        };
+        let mouse = window.mouse_position();
+        if self.sizing.is_some()
+            && (self.selected
+                || self.resizing
+                || bounds_contains_point(bounds, mouse)
+                || hit.on_handle(mouse))
+        {
+            resize::paint_handle(bounds, window);
         }
+        hit
     }
 }
 
@@ -309,6 +345,12 @@ pub(super) fn hide_preview_sources(
 }
 
 impl Hanji {
+    pub(super) fn clear_image_layout(&mut self) {
+        self.last_images.clear();
+        self.image_resize = None;
+        self.hovered_image = None;
+    }
+
     pub(super) fn image_at(&self, position: gpui::Point<Pixels>) -> Option<&Hitbox> {
         self.last_images
             .iter()
