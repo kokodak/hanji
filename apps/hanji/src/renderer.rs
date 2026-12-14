@@ -52,6 +52,7 @@ const TABLE_BORDER_COLOR: u32 = 0xd8d3c7;
 const TABLE_HEADER_BACKGROUND_COLOR: u32 = 0x25231f12;
 const TABLE_BODY_BACKGROUND_COLOR: u32 = 0x25231f08;
 const TABLE_SELECTION_BACKGROUND_COLOR: u32 = 0x23863618;
+pub(crate) const EDITOR_SCROLLBAR_WIDTH: f32 = 8.0;
 const EDITOR_CHROME_HORIZONTAL_PADDING: f32 = 32.0;
 const MIN_WRAP_WIDTH: f32 = 120.0;
 
@@ -64,7 +65,7 @@ pub(crate) struct EditorRequestLayoutState(Rc<RefCell<Option<MeasuredDocumentLay
 #[derive(Clone)]
 enum MeasuredLineLayout {
     Text {
-        layout: WrappedLine,
+        layout: Rc<WrappedLine>,
         text_height: Pixels,
         wrap_width: Pixels,
         previews: Vec<images::Preview>,
@@ -92,7 +93,7 @@ struct MeasuredTableCellLineLayout {
     previews: Vec<images::Preview>,
     text_height: Pixels,
     source_range: TextRange,
-    layout: WrappedLine,
+    layout: Rc<WrappedLine>,
     height: Pixels,
 }
 
@@ -259,13 +260,14 @@ impl Element for EditorElement {
         let layout_id = window.request_measured_layout(
             style,
             move |known_dimensions, available_space, window, cx| {
+                let view = editor.read(cx);
                 let container_width = measured_container_width(
                     known_dimensions.width,
                     available_space.width,
                     window.viewport_size().width,
+                    view.layout_cache.borrow().previous_width(),
                 );
-                let document_layout =
-                    measure_document(editor.read(cx), container_width, &loaded, window);
+                let document_layout = measure_document(view, container_width, &loaded, window);
                 let measured_size = size(container_width, document_layout.height);
                 measured_layout.borrow_mut().replace(document_layout);
 
@@ -639,6 +641,7 @@ fn measured_container_width(
     known_width: Option<Pixels>,
     available_width: AvailableSpace,
     viewport_width: Pixels,
+    previous_width: Option<Pixels>,
 ) -> Pixels {
     if let Some(width) = known_width {
         return width;
@@ -648,7 +651,12 @@ fn measured_container_width(
         return width;
     }
 
-    (viewport_width - px(EDITOR_CHROME_HORIZONTAL_PADDING)).max(px(MIN_WRAP_WIDTH))
+    // GPUI probes intrinsic size before providing a definite width. Reuse the
+    // last measured width so the probe doesn't evict all shaped rows each frame.
+    previous_width.unwrap_or_else(|| {
+        (viewport_width - px(EDITOR_CHROME_HORIZONTAL_PADDING + EDITOR_SCROLLBAR_WIDTH))
+            .max(px(MIN_WRAP_WIDTH))
+    })
 }
 
 fn measure_document(
@@ -676,6 +684,13 @@ fn measure_document(
     let through = cache.reveal.or_else(|| anchor.map(|(index, _)| index));
     let mut lines = Vec::new();
     let mut y = top;
+    let mut pass = MeasurePass {
+        editor,
+        loaded,
+        container_width,
+        text_style: &text_style,
+        table: TableAlignment::default(),
+    };
     for (index, line) in projection.lines().iter().enumerate().skip(first) {
         if cache.reveal == Some(index) {
             bottom = bottom.max(y + 1.5 * span);
@@ -693,17 +708,9 @@ fn measure_document(
         if y >= bottom && through.is_none_or(|target| index > target) {
             break;
         }
-        let row = cache.lookup(index, line, selection).unwrap_or_else(|| {
-            Rc::new(measure_line(
-                editor,
-                line,
-                selection,
-                container_width,
-                &text_style,
-                loaded,
-                window,
-            ))
-        });
+        let row = cache
+            .lookup(index, line, selection)
+            .unwrap_or_else(|| Rc::new(measure_line(&mut pass, line, selection, window)));
         y += row.height();
         lines.push(row);
     }
@@ -725,51 +732,35 @@ fn measure_document(
     }
 }
 
+struct MeasurePass<'a> {
+    editor: &'a Hanji,
+    loaded: &'a images::LoadedImages,
+    container_width: Pixels,
+    text_style: &'a TextStyle,
+    table: TableAlignment,
+}
+
 fn measure_line(
-    editor: &Hanji,
+    pass: &mut MeasurePass<'_>,
     line: &ProjectedLine<'_>,
     selection: TextRange,
-    container_width: Pixels,
-    text_style: &TextStyle,
-    loaded: &images::LoadedImages,
     window: &mut Window,
 ) -> MeasuredLineLayout {
+    let editor = pass.editor;
     let document = editor.session.editor();
     let projection = document.cached_projection();
-    let presentation = projected_presentation(line);
     let mut visible_segments = line.visible_segments_revealing_source_in(Some(selection));
-    if let Some(table) = line.table_range() {
-        // The header and delimiter may be outside the viewport.
-        let header = document
-            .line_index_at_offset(table.start)
-            .expect("valid projected table");
-        let delimiter = &projection.lines()[header + 1];
-        let alignments: Vec<_> = delimiter
-            .table_cells()
-            .iter()
-            .map(|cell| {
-                let marker = &document.source()[cell.content_range.start..cell.content_range.end];
-                match (marker.starts_with(':'), marker.ends_with(':')) {
-                    (true, true) => 0.5,
-                    (false, true) => 1.,
-                    _ => 0.,
-                }
-            })
-            .collect();
-        let table_layout = measure_table_line(
-            editor,
-            loaded,
-            &alignments,
+    if let Some(range) = line.table_range() {
+        pass.table.update(document, range);
+        return MeasuredLineLayout::Table(measure_table_line(
+            pass,
             line,
             &visible_segments,
-            line.table_column_count().unwrap_or(1).max(1),
-            container_width,
-            presentation,
-            text_style,
             window,
-        );
-        return MeasuredLineLayout::Table(table_layout);
+        ));
     }
+    let presentation = projected_presentation(line);
+    let text_style = pass.text_style;
     let content_offset_width = hidden_list_content_offset_width_for_layout(
         line.kind,
         line.source,
@@ -780,12 +771,12 @@ fn measure_line(
         text_style,
         window,
     );
-    let wrap_width = line_wrap_width(container_width, presentation, content_offset_width);
+    let wrap_width = line_wrap_width(pass.container_width, presentation, content_offset_width);
     let previews: Vec<_> = line
         .inlines
         .iter()
         .filter_map(|inline| {
-            let image = loaded.get(&inline.source_range.start)?;
+            let image = pass.loaded.get(&inline.source_range.start)?;
             Some(images::Preview::new(
                 inline, editor, image, wrap_width, window,
             ))
@@ -813,7 +804,7 @@ fn measure_line(
         layout.size(px(presentation.line_height)).height
     };
     MeasuredLineLayout::Text {
-        layout,
+        layout: Rc::new(layout),
         text_height,
         wrap_width,
         previews,
@@ -878,18 +869,45 @@ fn horizontal_rule_quad(bounds: Bounds<Pixels>) -> PaintQuad {
     )
 }
 
+#[derive(Default)]
+struct TableAlignment {
+    range: Option<TextRange>,
+    columns: Vec<f32>,
+}
+
+impl TableAlignment {
+    fn update(&mut self, document: &hanji_editor::Editor, range: TextRange) {
+        if self.range == Some(range) {
+            return;
+        }
+        self.range = Some(range);
+        self.columns.clear();
+        // The header and delimiter may be outside the viewport.
+        let header = document
+            .line_index_at_offset(range.start)
+            .expect("valid projected table");
+        let delimiter = &document.cached_projection().lines()[header + 1];
+        self.columns
+            .extend(delimiter.table_cells().iter().map(|cell| {
+                let marker = &document.source()[cell.content_range.start..cell.content_range.end];
+                match (marker.starts_with(':'), marker.ends_with(':')) {
+                    (true, true) => 0.5,
+                    (false, true) => 1.,
+                    _ => 0.,
+                }
+            }));
+    }
+}
+
 fn measure_table_line(
-    editor: &Hanji,
-    loaded: &images::LoadedImages,
-    alignments: &[f32],
+    pass: &MeasurePass<'_>,
     line: &ProjectedLine<'_>,
     visible_segments: &[ProjectedVisibleSegment<'_>],
-    column_count: usize,
-    container_width: Pixels,
-    presentation: LinePresentation,
-    text_style: &TextStyle,
     window: &mut Window,
 ) -> MeasuredTableLineLayout {
+    let column_count = line.table_column_count().unwrap_or(1).max(1);
+    let presentation = projected_presentation(line);
+    let text_style = pass.text_style;
     if matches!(
         line.kind,
         MarkdownLine::Table {
@@ -903,7 +921,7 @@ fn measure_table_line(
         };
     }
 
-    let cell_width = container_width / column_count as f32;
+    let cell_width = pass.container_width / column_count as f32;
     let content_width = (cell_width - px(TABLE_TEXT_HORIZONTAL_INSET * 2.0)).max(px(1.0));
     let cells = (0..column_count)
         .map(|column| {
@@ -927,10 +945,10 @@ fn measure_table_line(
                                 && i.source_range.end <= source_range.end
                         })
                         .filter_map(|i| {
-                            let image = loaded.get(&i.source_range.start)?;
+                            let image = pass.loaded.get(&i.source_range.start)?;
                             Some(images::Preview::new(
                                 i,
-                                editor,
+                                pass.editor,
                                 image,
                                 content_width,
                                 window,
@@ -957,14 +975,14 @@ fn measure_table_line(
                         previews,
                         text_height,
                         source_range,
-                        layout,
+                        layout: Rc::new(layout),
                         height,
                     }
                 })
                 .collect();
 
             MeasuredTableCellLayout {
-                alignment: alignments.get(column).copied().unwrap_or(0.),
+                alignment: pass.table.columns.get(column).copied().unwrap_or(0.),
                 source_range: source_cell.content_range,
                 source_outer_range: source_cell.source_outer_range,
                 lines,
@@ -2220,16 +2238,31 @@ mod tests {
                 Some(px(320.0)),
                 AvailableSpace::Definite(px(900.0)),
                 px(1200.0),
+                Some(px(450.0)),
             ),
             px(320.0),
         );
         assert_eq!(
-            measured_container_width(None, AvailableSpace::Definite(px(360.0)), px(1200.0),),
+            measured_container_width(
+                None,
+                AvailableSpace::Definite(px(360.0)),
+                px(1200.0),
+                Some(px(450.0))
+            ),
             px(360.0),
         );
         assert_eq!(
-            measured_container_width(None, AvailableSpace::MinContent, px(1000.0)),
-            px(968.0),
+            measured_container_width(None, AvailableSpace::MinContent, px(1000.0), None),
+            px(960.0),
+        );
+        assert_eq!(
+            measured_container_width(
+                None,
+                AvailableSpace::MinContent,
+                px(1000.0),
+                Some(px(750.0))
+            ),
+            px(750.0),
         );
     }
 

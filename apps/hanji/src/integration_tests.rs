@@ -588,6 +588,20 @@ fn autosave_waits_for_idle_and_stops_on_external_changes(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn caret_movement_reuses_the_layout_of_an_unaffected_row(cx: &mut TestAppContext) {
+    let (view, cx) = editor_window(cx, "First\n**Remaining text**");
+    let prior = view.update(cx, |v, _| v.last_lines[1].layout.clone());
+    cx.simulate_keystrokes("right right");
+    view.update(cx, |v, _| {
+        assert!(std::rc::Rc::ptr_eq(&prior, &v.last_lines[1].layout))
+    });
+    cx.simulate_keystrokes("cmd-down left left left");
+    view.update(cx, |v, _| {
+        assert!(!std::rc::Rc::ptr_eq(&prior, &v.last_lines[1].layout))
+    });
+}
+
+#[gpui::test]
 fn cached_lines_follow_marker_reveal_mode_and_edits(cx: &mut TestAppContext) {
     let (view, cx) = editor_window(cx, "First\n**marked**");
     view.update(cx, |v, _| {

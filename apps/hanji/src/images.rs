@@ -9,7 +9,7 @@ use gpui::{Asset, RenderImage, Size};
 use hanji_markdown::{MarkdownInline, ProjectedInline, ProjectedVisibleSegment};
 pub(super) use remote::RemoteImages;
 use reqwest::Url;
-use std::{collections::HashMap, fs, io::Read, sync::Arc};
+use std::{collections::HashMap, fs, io::Read, rc::Rc, sync::Arc};
 
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_PIXELS: u64 = 20_000_000;
@@ -174,7 +174,7 @@ pub(super) struct Hitbox {
 #[derive(Clone)]
 enum Content {
     Raster(Arc<RenderImage>),
-    Label(gpui::WrappedLine, Option<Url>),
+    Label(Rc<gpui::WrappedLine>, Option<Url>),
 }
 
 #[derive(Clone)]
@@ -249,7 +249,7 @@ impl Preview {
                     .unwrap_or_default();
                 let size = line.size(px(LABEL_HEIGHT));
                 (
-                    Content::Label(line, request.clone()),
+                    Content::Label(Rc::new(line), request.clone()),
                     gpui::size(size.width + px(2. * LABEL_PADDING), size.height + px(8.)),
                     None,
                 )

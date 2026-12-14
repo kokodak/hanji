@@ -2865,7 +2865,7 @@ impl Render for Hanji {
                     .p_4()
                     .overflow_y_scroll()
                     .overflow_x_hidden()
-                    .scrollbar_width(px(8.0))
+                    .scrollbar_width(px(renderer::EDITOR_SCROLLBAR_WIDTH))
                     .track_scroll(&self.editor_scroll)
                     .line_height(px(LINE_HEIGHT))
                     .text_size(px(FONT_SIZE))

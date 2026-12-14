@@ -1,6 +1,7 @@
 use gpui::{App, Bounds, Pixels, Point, TextAlign, Window, WrappedLine, point, px};
 use hanji_editor::TextRange;
 use hanji_markdown::{ProjectedSegmentKind, ProjectedVisibleSegment};
+use std::rc::Rc;
 
 #[derive(Clone)]
 pub(crate) struct LineSnapshot {
@@ -9,7 +10,7 @@ pub(crate) struct LineSnapshot {
     pub(crate) visible_len: usize,
     pub(crate) image_bounds: Vec<(TextRange, Bounds<Pixels>)>,
     segments: Vec<LineSegmentSnapshot>,
-    pub(crate) layout: WrappedLine,
+    pub(crate) layout: Rc<WrappedLine>,
     pub(crate) line_height: Pixels,
     pub(crate) bounds: Bounds<Pixels>,
     table_range: Option<TextRange>,
@@ -27,7 +28,7 @@ pub(crate) struct TableCellLayout<'a> {
 pub(crate) struct TableCellLineLayout<'a> {
     pub(crate) source_range: TextRange,
     pub(crate) visible_segments: Vec<ProjectedVisibleSegment<'a>>,
-    pub(crate) layout: WrappedLine,
+    pub(crate) layout: Rc<WrappedLine>,
     pub(crate) bounds: Bounds<Pixels>,
 }
 
@@ -45,7 +46,7 @@ struct TableCellLineSnapshot {
     source_range: TextRange,
     visible_len: usize,
     segments: Vec<LineSegmentSnapshot>,
-    layout: WrappedLine,
+    layout: Rc<WrappedLine>,
     bounds: Bounds<Pixels>,
 }
 
@@ -64,7 +65,7 @@ impl LineSnapshot {
         marker_range: Option<TextRange>,
         visible_len: usize,
         visible_segments: Vec<ProjectedVisibleSegment<'_>>,
-        layout: WrappedLine,
+        layout: impl Into<Rc<WrappedLine>>,
         line_height: Pixels,
         bounds: Bounds<Pixels>,
     ) -> Self {
@@ -74,7 +75,7 @@ impl LineSnapshot {
             visible_len,
             image_bounds: Vec::new(),
             segments: visible_segments.into_iter().map(Into::into).collect(),
-            layout,
+            layout: layout.into(),
             line_height,
             bounds,
             table_range: None,
@@ -85,7 +86,7 @@ impl LineSnapshot {
     pub(crate) fn new_table(
         range: TextRange,
         table_range: TextRange,
-        layout: WrappedLine,
+        layout: impl Into<Rc<WrappedLine>>,
         line_height: Pixels,
         bounds: Bounds<Pixels>,
         cells: Vec<TableCellLayout<'_>>,
@@ -96,7 +97,7 @@ impl LineSnapshot {
             visible_len: 0,
             image_bounds: Vec::new(),
             segments: Vec::new(),
-            layout,
+            layout: layout.into(),
             line_height,
             bounds,
             table_range: Some(table_range),
@@ -884,7 +885,7 @@ mod tests {
                     lines: vec![TableCellLineLayout {
                         source_range: TextRange::new(1, 5),
                         visible_segments: Vec::new(),
-                        layout: WrappedLine::default(),
+                        layout: Rc::default(),
                         bounds: content_bounds(8.0),
                     }],
                     bounds: content_bounds(8.0),
@@ -896,7 +897,7 @@ mod tests {
                     lines: vec![TableCellLineLayout {
                         source_range: TextRange::new(8, 14),
                         visible_segments: Vec::new(),
-                        layout: WrappedLine::default(),
+                        layout: Rc::default(),
                         bounds: content_bounds(108.0),
                     }],
                     bounds: content_bounds(108.0),

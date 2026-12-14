@@ -20,6 +20,10 @@ pub(crate) struct LayoutCache {
 }
 
 impl LayoutCache {
+    pub(super) fn previous_width(&self) -> Option<Pixels> {
+        (self.width > px(0.)).then_some(self.width)
+    }
+
     pub(crate) fn row_top(&self, index: usize) -> Option<Pixels> {
         self.offsets.get(index).copied().map(px)
     }
