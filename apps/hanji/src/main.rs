@@ -2589,6 +2589,7 @@ impl EntityInputHandler for Hanji {
 
     fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
         self.marked_range = None;
+        self.session.end_undo_group();
     }
 
     fn replace_text_in_range(
@@ -2604,10 +2605,23 @@ impl EntityInputHandler for Hanji {
             .or_else(|| self.marked_range.clone())
             .unwrap_or_else(|| self.selected_range());
         let range = self.snap_table_caret_range(range);
-        let input = TextInput::typing(new_text).replacing(TextRange::new(range.start, range.end));
-
-        if self.apply_text_input(input, "Could not insert text.", window, cx) {
-            self.marked_range = None;
+        let composing = self.marked_range.take().is_some();
+        let input = if composing {
+            TextInput::composition(new_text)
+        } else {
+            if self.caret_last_activity_at.elapsed() > Duration::from_secs(1) {
+                self.session.end_undo_group();
+            }
+            TextInput::typing(new_text)
+        };
+        self.apply_text_input(
+            input.replacing(TextRange::new(range.start, range.end)),
+            "Could not insert text.",
+            window,
+            cx,
+        );
+        if composing {
+            self.session.end_undo_group();
         }
     }
 
@@ -2636,14 +2650,24 @@ impl EntityInputHandler for Hanji {
             caret..caret
         };
 
-        let input = TextInput::literal(new_text)
+        if self.marked_range.is_none() {
+            self.session.end_undo_group();
+        }
+        let input = TextInput::composition(new_text)
             .replacing(TextRange::new(range.start, range.end))
             .selecting_after(TextSelection::new(
                 selection_after.start,
                 selection_after.end,
             ));
 
-        if self.apply_text_input(input, "Could not update marked text.", window, cx) {
+        if self.apply_text_input(input, "Could not update marked text.", window, cx)
+            || self
+                .session
+                .editor()
+                .source()
+                .get(insert_start..insert_start + new_text.len())
+                == Some(new_text)
+        {
             self.marked_range = marked_range;
         }
     }

@@ -6,10 +6,13 @@ Editing policy translates user intent into deterministic source edits. The same 
 
 ## Input Origins
 
-Text replacement distinguishes two origins:
+Text replacement distinguishes three origins:
 
 - `Typing` is interactive input and may apply Markdown completion, wrapping, or marker skipping.
-- `Literal` preserves the supplied source exactly and is used for paste and IME composition updates.
+- `Literal` preserves the supplied source exactly and is used for paste.
+- `Composition` replaces the current marked range literally and groups intermediate versions for Undo.
+
+Adjacent typing is grouped until a command, paste, selection change, marker operation, save, or explicit break. The desktop adapter breaks a run after one second of inactivity.
 
 This distinction prevents paste or intermediate composition text from triggering autocomplete. A new input mode should be added only when it changes engine-owned semantics such as history grouping.
 

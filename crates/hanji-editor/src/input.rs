@@ -5,7 +5,9 @@ use crate::{TextRange, TextSelection};
 pub enum TextInputMode {
     /// Interactive typing may complete, wrap, or skip Markdown markers.
     Typing,
-    /// Paste and IME updates insert exactly the supplied source.
+    /// Successive literal updates to one marked range form one edit.
+    Composition,
+    /// Paste inserts exactly the supplied source.
     Literal,
 }
 
@@ -21,6 +23,10 @@ pub struct TextInput {
 impl TextInput {
     pub fn typing(text: impl Into<String>) -> Self {
         Self::new(TextInputMode::Typing, text)
+    }
+
+    pub fn composition(text: impl Into<String>) -> Self {
+        Self::new(TextInputMode::Composition, text)
     }
 
     pub fn literal(text: impl Into<String>) -> Self {

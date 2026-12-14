@@ -17,6 +17,7 @@ use crate::{
 #[derive(Debug)]
 pub struct Editor {
     document: Document,
+    group: Option<(TextInputMode, TextRange)>,
     selection: TextSelection,
 }
 
@@ -24,6 +25,7 @@ impl Editor {
     pub fn new(source: impl Into<String>) -> Self {
         Self {
             document: Document::new(source),
+            group: None,
             selection: TextSelection::caret(0),
         }
     }
@@ -77,16 +79,22 @@ impl Editor {
         self.selection
     }
 
+    pub fn end_undo_group(&mut self) {
+        self.group = None;
+    }
+
     pub fn set_selection(&mut self, selection: TextSelection) -> Result<Update, Error> {
         let before = self.state();
         self.document
             .set_selection(Selection::single(selection.range()))?;
         self.selection = selection;
+        self.end_undo_group();
         Ok(self.update_since(before))
     }
 
     pub fn replace_text(&mut self, input: TextInput) -> Result<Update, Error> {
         let before = self.state();
+        let previous = self.group.take();
         let (mode, text, range, selection_after) = input.into_parts();
         let range = range.unwrap_or_else(|| self.selection.range());
         let source_range = range.start..range.end;
@@ -110,11 +118,34 @@ impl Editor {
             let caret = range.start + text.len();
             TextSelection::caret(caret)
         });
-        self.apply_replacement(
-            source_range,
-            text,
-            selection_after.anchor()..selection_after.head(),
-        )?;
+        let next_group = match mode {
+            TextInputMode::Composition if !text.is_empty() => {
+                Some(TextRange::new(range.start, range.start + text.len()))
+            }
+            TextInputMode::Typing
+                if range.is_empty()
+                    && !text.is_empty()
+                    && !text.contains(['\r', '\n'])
+                    && selection_after.range().is_empty() =>
+            {
+                Some(selection_after.range())
+            }
+            _ => None,
+        };
+        let join = previous == Some((mode, range))
+            && (next_group.is_some() || mode == TextInputMode::Composition);
+        if self.source().get(source_range) == Some(text.as_str()) {
+            self.document
+                .set_selection(Selection::single(selection_after.range()))?;
+        } else {
+            self.document.apply_grouped(
+                Transaction::replace(range, text)
+                    .with_selection_after(Selection::single(selection_after.range())),
+                join,
+            )?;
+        }
+        self.selection = selection_after;
+        self.group = next_group.map(|next| (mode, next));
 
         Ok(self.update_since(before))
     }
@@ -122,6 +153,7 @@ impl Editor {
     pub fn execute(&mut self, command: Command) -> Result<Update, Error> {
         let before = self.state();
 
+        self.end_undo_group();
         match command {
             Command::DeleteBackward => self.delete_backward()?,
             Command::DeleteWordBackward => self.delete_word_backward()?,
@@ -458,6 +490,39 @@ struct State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grouped_typing_stops_at_paste_selection_changes_and_explicit_breaks() {
+        let mut e = Editor::new("");
+        for c in ["a", "b", "c"] {
+            e.replace_text(TextInput::typing(c)).unwrap();
+        }
+        e.end_undo_group();
+        e.replace_text(TextInput::typing("d")).unwrap();
+        e.set_selection(TextSelection::caret(4)).unwrap();
+        e.replace_text(TextInput::typing("e")).unwrap();
+        e.replace_text(TextInput::literal("paste")).unwrap();
+        for expected in ["abcde", "abcd", "abc", ""] {
+            e.execute(Command::Undo).unwrap();
+            assert_eq!(e.source(), expected);
+        }
+        e.execute(Command::Redo).unwrap();
+        assert_eq!(e.source(), "abc");
+    }
+
+    #[test]
+    fn korean_composition_undo_does_not_restore_partial_syllables() {
+        let mut e = Editor::new("");
+        for value in ["ㅎ", "하", "한", "한"] {
+            e.replace_text(TextInput::composition(value).replacing(TextRange::new(0, e.len())))
+                .unwrap();
+        }
+        e.execute(Command::Undo).unwrap();
+        assert_eq!(e.source(), "");
+        assert!(!e.can_undo());
+        e.execute(Command::Redo).unwrap();
+        assert_eq!(e.source(), "한");
+    }
 
     #[test]
     fn code_is_literal_and_does_not_affect_later_markers() {

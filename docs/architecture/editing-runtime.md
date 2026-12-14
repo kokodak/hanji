@@ -53,7 +53,7 @@ sequenceDiagram
     S-->>P: Update
 ```
 
-`Typing` may complete, wrap, skip, or remove Markdown markers. `Literal` preserves supplied source and is used for paste and IME composition updates.
+`Typing` may complete, wrap, skip, or remove Markdown markers. `Literal` preserves pasted source. `Composition` preserves and groups IME updates.
 
 ## Command Flow
 

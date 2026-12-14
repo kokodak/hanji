@@ -56,6 +56,10 @@ impl DocumentSession {
         self.revision
     }
 
+    pub fn end_undo_group(&mut self) {
+        self.editor.end_undo_group();
+    }
+
     pub fn execute(&mut self, command: Command) -> Result<Update, EditorError> {
         let update = self.editor.execute(command)?;
         self.track_update(update);
@@ -75,6 +79,7 @@ impl DocumentSession {
     }
 
     pub fn save(&mut self) -> io::Result<()> {
+        self.end_undo_group();
         // Compare contents even for a clean editor. Another writer may have replaced the file.
         match fs::read(&self.path) {
             Ok(bytes) if self.on_disk && bytes == self.saved_text.as_bytes() => {
@@ -95,6 +100,7 @@ impl DocumentSession {
         let text = self.editor.source().to_owned();
 
         write_markdown(&path, &text)?;
+        self.end_undo_group();
         self.path = path;
         self.saved_text = text;
         self.on_disk = true;
@@ -329,6 +335,18 @@ mod tests {
         assert!(update.text_changed());
         assert!(!session.is_dirty());
         assert_eq!(session.editor().source(), "Hanji");
+    }
+
+    #[test]
+    fn undo_after_save_restores_the_saved_version() {
+        let directory = TestDirectory::new("save-boundary");
+        let mut session = DocumentSession::new(directory.path().join("note.md"), "");
+        session.replace_text(TextInput::typing("a")).unwrap();
+        session.save().unwrap();
+        session.replace_text(TextInput::typing("b")).unwrap();
+        session.execute(Command::Undo).unwrap();
+        assert_eq!(session.editor().source(), "a");
+        assert!(!session.is_dirty());
     }
 
     #[test]

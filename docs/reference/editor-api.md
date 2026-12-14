@@ -52,7 +52,7 @@ The borrowed projection is a Rust renderer contract. It is not suitable as a dir
 
 ## Mutation Methods
 
-There are exactly three public mutation paths:
+There are three document mutation paths. `end_undo_group(&mut self)` ends the current typing or composition group without changing the document.
 
 ```rust
 pub fn set_selection(
@@ -102,7 +102,8 @@ let replacement = TextInput::typing("Hanji")
 ```
 
 - `Typing` may run marker completion, wrapping, or skipping policy.
-- `Literal` inserts the supplied source exactly and is intended for paste and IME updates.
+- `Literal` inserts pasted source exactly as one isolated edit.
+- `TextInput::composition(text)` replaces marked text literally. Consecutive updates of the same marked span undo together.
 - Without `replacing`, input replaces the current selection.
 - Without `selecting_after`, the caret is placed after inserted source.
 - An explicit selection-after is expressed in source coordinates after replacement.

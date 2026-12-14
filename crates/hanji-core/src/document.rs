@@ -92,8 +92,16 @@ impl Document {
     }
 
     pub fn apply(&mut self, transaction: Transaction) -> Result<DocumentChange, EditError> {
+        self.apply_grouped(transaction, false)
+    }
+
+    /// Continue a logical edit, retaining the original undo boundary.
+    pub fn apply_grouped(
+        &mut self,
+        transaction: Transaction,
+        join: bool,
+    ) -> Result<DocumentChange, EditError> {
         let (edits, selection_after) = transaction.into_parts();
-        let before_text = self.buffer.clone();
         let before_selection = self.selection.clone();
         let mut after_text = self.buffer.clone();
 
@@ -102,8 +110,21 @@ impl Document {
         let selection_after = selection_after.unwrap_or_else(|| self.selection.clone());
         selection_after.validate_for_buffer(&after_text)?;
 
-        self.buffer = after_text;
+        let before_text = std::mem::replace(&mut self.buffer, after_text);
         self.selection = selection_after;
+        if join
+            && self.redo_stack.is_empty()
+            && let Some(entry) = self.undo_stack.last_mut()
+        {
+            entry.after_text = self.buffer.clone();
+            entry.after_selection = self.selection.clone();
+            if entry.before_text == entry.after_text
+                && entry.before_selection == entry.after_selection
+            {
+                self.undo_stack.pop();
+            }
+            return Ok(DocumentChange::Applied);
+        }
         self.undo_stack.push(HistoryEntry {
             before_text,
             before_selection,

@@ -25,7 +25,7 @@ An adapter must:
 1. Convert untrusted platform offsets into validated source offsets.
 2. Preserve anchor/head direction when setting a selection.
 3. Use `TextInput::typing` only for interactive typing.
-4. Use `TextInput::literal` for paste and IME composition updates.
+4. Use `TextInput::literal` for paste and `TextInput::composition` for IME updates.
 5. Express shortcuts and controls as logical `Command` values.
 6. Use `Update` to synchronize platform state.
 7. Keep pixel geometry and platform exceptions outside portable crates.
