@@ -22,11 +22,22 @@ pub struct Heading {
     pub offset: usize,
 }
 
+// The projection borrows the same immutable text as the live editor, without its undo history.
+self_cell::self_cell!(
+    struct ProjectionCache {
+        owner: Document,
+        #[covariant]
+        dependent: MarkdownProjection,
+    }
+    impl {Debug}
+);
+
 /// The standard, platform-independent Hanji editor.
 #[derive(Debug)]
 pub struct Editor {
     document: Document,
     source_mode: bool,
+    projection_cache: std::sync::OnceLock<ProjectionCache>,
     group: Option<(TextInputMode, TextRange)>,
     selection: TextSelection,
 }
@@ -36,6 +47,7 @@ impl Editor {
         Self {
             document: Document::new(source),
             source_mode: false,
+            projection_cache: Default::default(),
             group: None,
             selection: TextSelection::caret(0),
         }
@@ -375,7 +387,10 @@ impl Editor {
 
     pub fn set_source_mode(&mut self, enabled: bool) {
         self.end_undo_group();
-        self.source_mode = enabled;
+        if self.source_mode != enabled {
+            self.projection_cache.take();
+            self.source_mode = enabled;
+        }
     }
 
     pub fn projection(&self) -> MarkdownProjection<'_> {
@@ -384,6 +399,22 @@ impl Editor {
         } else {
             project_document(&self.document)
         }
+    }
+
+    /// Reuse a projection until the source or display mode changes. Selection
+    /// determines which markers to reveal when the caller visits each line.
+    pub fn cached_projection(&self) -> &MarkdownProjection<'_> {
+        self.projection_cache
+            .get_or_init(|| {
+                ProjectionCache::new(self.document.snapshot(), |document| {
+                    if self.source_mode {
+                        hanji_markdown::project_source(document)
+                    } else {
+                        project_document(document)
+                    }
+                })
+            })
+            .borrow_dependent()
     }
 
     pub fn can_undo(&self) -> bool {
@@ -687,8 +718,11 @@ impl Editor {
         }
     }
 
-    fn update_since(&self, before: State) -> Update {
+    fn update_since(&mut self, before: State) -> Update {
         let text_changed = !self.document.same_text(&before.source);
+        if text_changed {
+            self.projection_cache.take();
+        }
         Update::new(
             text_changed,
             self.selection != before.selection,
@@ -706,6 +740,24 @@ struct State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_projection_survives_selection_and_tracks_text_history_and_mode() {
+        let mut e = Editor::new("**one**");
+        assert_eq!(e.cached_projection().lines()[0].visible_text(), "one");
+        e.set_selection(TextSelection::caret(7)).unwrap();
+        assert!(e.projection_cache.get().is_some());
+        e.replace_text(e.replace_all_input("one", "two").unwrap())
+            .unwrap();
+        assert_eq!(e.cached_projection().lines()[0].visible_text(), "two");
+        e.execute(Command::Undo).unwrap();
+        assert_eq!(e.cached_projection().lines()[0].visible_text(), "one");
+        e.execute(Command::Redo).unwrap();
+        e.set_source_mode(true);
+        assert_eq!(e.cached_projection().lines()[0].visible_text(), "**two**");
+        e.set_source_mode(false);
+        assert_eq!(e.cached_projection().lines()[0].visible_text(), "two");
+    }
 
     #[test]
     fn outline_ignores_code_and_disambiguates_repeated_headings_in_both_modes() {

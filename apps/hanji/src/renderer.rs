@@ -282,7 +282,7 @@ impl Element for EditorElement {
         let document = editor.session.editor();
         let selection = document.selection().range();
 
-        let projection = document.projection();
+        let projection = document.cached_projection();
         let measured_layout = request_layout.0.borrow();
         let measured_document = measured_layout
             .as_ref()
@@ -330,7 +330,7 @@ impl Element for EditorElement {
                 ));
                 let snapshot = lines.last().unwrap();
                 link_hitboxes.extend(link_hitboxes_for_segments(
-                    &projection,
+                    projection,
                     &visible_segments,
                     snapshot,
                     line.source,
@@ -464,7 +464,7 @@ impl Element for EditorElement {
             }
             code_backgrounds.extend(code_background_quads(&visible_segments, &line_snapshot));
             link_hitboxes.extend(link_hitboxes_for_segments(
-                &projection,
+                projection,
                 &visible_segments,
                 &line_snapshot,
                 line.source,
@@ -632,7 +632,7 @@ fn measure_document(
     let document = editor.session.editor();
     let selection = document.selection().range();
     let text_style = window.text_style();
-    let projection = document.projection();
+    let projection = document.cached_projection();
     let mut height = 0.0;
     let mut lines = Vec::with_capacity(projection.lines().len());
     let mut language = None;

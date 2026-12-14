@@ -41,7 +41,7 @@ impl Hanji {
             return None;
         }
         let range = doc.selection().range();
-        let projection = doc.projection();
+        let projection = doc.cached_projection();
         let line = projection
             .lines()
             .iter()

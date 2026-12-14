@@ -15,7 +15,7 @@ UTF-8 Markdown source
     -> paint
 ```
 
-`Editor::projection()` returns a borrowed projection tied to the current source. The projection contains line classification, source ranges, visible segments, inline styles, Markdown marker ranges, links, tasks, and table cells.
+`Editor::cached_projection()` shares a projection across image discovery, layout, hit testing, and painting. Its snapshot shares immutable source bytes with the editor and holds no undo history. A text edit or source mode switch invalidates it. A selection change reuses the projection and updates which markers are visible. The projection contains line classification, source ranges, visible segments, inline styles, Markdown marker ranges, links, tasks, and table cells.
 
 ## Projection Responsibilities
 

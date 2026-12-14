@@ -57,7 +57,7 @@ pub(crate) fn horizontal_target(
     if editor.source_mode() || !editor.source().contains('|') {
         return candidate();
     }
-    let projection = editor.projection();
+    let projection = editor.cached_projection();
     let line = projection
         .lines()
         .get(editor.line_index_at_offset(origin).ok()?)?;

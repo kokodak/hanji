@@ -208,7 +208,7 @@ impl TableCellSelection {
 }
 
 fn selected_table_cell_source(document: &Editor, selection: TableCellSelection) -> Option<String> {
-    let projection = document.projection();
+    let projection = document.cached_projection();
     let mut rows = Vec::new();
 
     for line in projection.lines() {
@@ -1886,7 +1886,7 @@ impl Hanji {
         }
         self.session
             .editor()
-            .projection()
+            .cached_projection()
             .lines()
             .iter()
             .filter(|line| {
@@ -3212,7 +3212,7 @@ mod tests {
         let source =
             "| A | B | C | D |\n| --- | --- | --- | --- |\n| 1 | 2 | 3 | 4 |\n| 5 | 6 | 7 | 8 |";
         let document = Editor::new(source);
-        let projection = document.projection();
+        let projection = document.cached_projection();
         let table_range = projection.lines()[0].table_range().unwrap();
         let selection = TableCellSelection {
             table_range,

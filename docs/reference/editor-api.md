@@ -48,6 +48,7 @@ pub const fn selection(&self) -> TextSelection;
 pub fn outline(&self) -> Vec<Heading>;
 pub fn source_mode(&self) -> bool;
 pub fn projection(&self) -> MarkdownProjection<'_>;
+pub fn cached_projection(&self) -> &MarkdownProjection<'_>;
 pub fn can_undo(&self) -> bool;
 pub fn can_redo(&self) -> bool;
 ```
@@ -55,6 +56,8 @@ pub fn can_redo(&self) -> bool;
 `Heading` contains a `level: u8`, visible `title: String`, unique `anchor: String` and UTF-8 source `offset: usize`. The outline excludes fenced content in either view.
 
 `set_source_mode(bool)` changes presentation and disables implicit Markdown edits without modifying text, history, or selection.
+
+`cached_projection` shares a parsed snapshot across selection changes and render passes. Text changes and mode switches invalidate the snapshot. Use `projection` when a fresh projection is needed.
 
 The borrowed projection is a Rust renderer contract. It is not suitable as a direct JavaScript binding because its data borrows the editor source.
 

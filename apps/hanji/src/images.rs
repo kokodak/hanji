@@ -98,7 +98,7 @@ fn sources(session: &DocumentSession, cache: &RemoteImages) -> Vec<(usize, Sourc
     if doc.source_mode() || !doc.source().contains("![") {
         return Vec::new();
     }
-    let projection = doc.projection();
+    let projection = doc.cached_projection();
     projection
         .lines()
         .iter()

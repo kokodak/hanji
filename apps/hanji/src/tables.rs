@@ -53,7 +53,7 @@ impl Hanji {
         if doc.source_mode() || !doc.source().contains('|') {
             return false;
         }
-        let projection = doc.projection();
+        let projection = doc.cached_projection();
         let offset = if let Some(s) = self.table_cell_selection {
             let Some(cell) = projection
                 .lines()
@@ -67,7 +67,7 @@ impl Hanji {
         } else {
             doc.selection().head()
         };
-        let Some(change) = table_edit(doc.source(), &projection, offset, action) else {
+        let Some(change) = table_edit(doc.source(), projection, offset, action) else {
             return false;
         };
         self.marked_range = None;
