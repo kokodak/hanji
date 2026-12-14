@@ -6,6 +6,33 @@ The format is based on [Keep a Changelog], and this project follows [Semantic Ve
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-14
+
+### Added
+
+- Added source mode (`Command+Shift+M`) and find and replace across the Markdown source, including hidden markers. Replace All can be undone in one step.
+- Added a heading outline and navigation to local Markdown files and headings.
+- Added local and HTTPS image previews, image paste and drop for saved documents, and proportional resizing by dragging the lower-right handle. Double-click an image to edit its Markdown.
+- Added a Table menu for inserting tables, editing rows and columns, and aligning cells. Use Tab and Shift+Tab to move between cells or paste a range from a spreadsheet.
+- Added language selection and syntax highlighting for fenced code blocks, plus support for nested blockquotes, underscore emphasis, multi-backtick code spans, link titles, and reference links and images.
+- Added draft recovery, external file change detection, and Reload from Disk. Optional Auto Save writes changes to saved files after two idle seconds.
+- Added a portable Rust editor API, a project website, and a developer guide.
+
+### Changed
+
+- Extended automatic marker pairing, multiline formatting, and ordered list renumbering. Pasting a URL over selected text now creates a link.
+- Grouped continuous typing and input method composition into logical undo steps. Keyboard navigation now crosses line boundaries and respects hidden Markdown.
+- Table cells now render inline formatting, links, and images.
+- Improved typing and scrolling in large documents by reusing unchanged Markdown blocks and measuring rows near the viewport.
+- Live preview loads HTTPS images automatically. Opening a document can disclose your IP address and the requested URL to image hosts. Source mode skips image loading.
+
+### Fixed
+
+- Fixed crashes when typing `![` or editing image and link labels around Unicode text. Image requests now wait until the caret leaves a new destination.
+- Fixed clipped heading text on macOS and kept the caret visible after large pastes and jumps through long documents.
+- Preserved CRLF line endings during Markdown edits and relative image paths when saving a copy in another folder.
+- Protected unsaved edits when closing documents or quitting and added conflict checks before overwriting a file.
+
 ## [0.1.2] - 2026-07-15
 
 ### Added
@@ -52,7 +79,8 @@ The format is based on [Keep a Changelog], and this project follows [Semantic Ve
 - Added core crates for text editing, Markdown projection, local storage, and future plugin API boundaries.
 - Added macOS DMG packaging and GitHub Release automation for preview distribution.
 
-[Unreleased]: https://github.com/kokodak/hanji/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/kokodak/hanji/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/kokodak/hanji/compare/v0.1.2...v0.2.0
 [0.1.2]: https://github.com/kokodak/hanji/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/kokodak/hanji/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/kokodak/hanji/releases/tag/v0.1.0
