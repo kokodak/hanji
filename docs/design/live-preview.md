@@ -58,4 +58,4 @@ The exact supported syntax and current presentation are listed in [Markdown Supp
 
 ## Raw Source Escape Hatch
 
-Raw Markdown is not a debug representation. Hanji must always preserve a path to inspect and edit the literal source when projection is incomplete, malformed, or surprising.
+Source mode displays literal lines including every table separator. Switching views keeps the source selection and history. Typing, deletion, and Enter operate on literal text in this mode. Hanji must always preserve a path to inspect and edit the literal source when projection is incomplete, malformed, or surprising.

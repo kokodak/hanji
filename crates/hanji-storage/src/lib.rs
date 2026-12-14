@@ -56,6 +56,10 @@ impl DocumentSession {
         self.revision
     }
 
+    pub fn set_source_mode(&mut self, enabled: bool) {
+        self.editor.set_source_mode(enabled);
+    }
+
     pub fn end_undo_group(&mut self) {
         self.editor.end_undo_group();
     }

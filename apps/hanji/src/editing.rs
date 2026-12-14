@@ -34,21 +34,56 @@ pub(crate) fn extension_points_for_selection(
     }
 }
 
-pub(crate) fn horizontal_offset_within_line(
-    line_range: TextRange,
+pub(crate) fn horizontal_target(
+    editor: &hanji_editor::Editor,
     origin: usize,
-    candidate: usize,
     direction: isize,
+    word: bool,
 ) -> Option<usize> {
-    if direction < 0 {
-        if candidate < line_range.start {
-            return (origin > line_range.start).then_some(line_range.start);
+    use hanji_markdown::{
+        MarkdownLine, MarkdownTableLine, table_cell_at_offset, table_horizontal_caret_offset,
+        table_line_break_caret_offset,
+    };
+    let candidate = || {
+        match (word, direction < 0) {
+            (false, true) => editor.previous_grapheme_offset(origin),
+            (false, false) => editor.next_grapheme_offset(origin),
+            (true, true) => editor.previous_word_offset(origin),
+            (true, false) => editor.next_word_offset(origin),
         }
-    } else if candidate > line_range.end {
-        return (origin < line_range.end).then_some(line_range.end);
+        .ok()
+        .flatten()
+    };
+    if editor.source_mode() || !editor.source().contains('|') {
+        return candidate();
     }
-
-    Some(candidate)
+    let projection = editor.projection();
+    let line = projection
+        .lines()
+        .get(editor.line_index_at_offset(origin).ok()?)?;
+    let Some(cell) = table_cell_at_offset(line.table_cells(), origin) else {
+        return candidate();
+    };
+    if word {
+        return candidate().map(|i| i.clamp(cell.content_range.start, cell.content_range.end));
+    }
+    let cells = projection
+        .lines()
+        .iter()
+        .filter(|l| {
+            l.table_range() == line.table_range()
+                && !matches!(
+                    l.kind,
+                    MarkdownLine::Table {
+                        role: MarkdownTableLine::Delimiter
+                    }
+                )
+        })
+        .flat_map(|l| l.table_cells().iter().copied())
+        .collect::<Vec<_>>();
+    table_horizontal_caret_offset(&cells, origin, direction)
+        .or_else(|| table_line_break_caret_offset(editor.source(), origin, direction))
+        .or_else(candidate)
 }
 
 pub(crate) fn drag_distance_exceeds_threshold(
@@ -132,23 +167,15 @@ mod tests {
     }
 
     #[test]
-    fn horizontal_offsets_do_not_cross_line_boundaries() {
-        let first_line = TextRange::new(0, 5);
-        let second_line = TextRange::new(6, 10);
-
-        assert_eq!(horizontal_offset_within_line(first_line, 4, 5, 1), Some(5));
-        assert_eq!(horizontal_offset_within_line(first_line, 5, 6, 1), None);
-        assert_eq!(horizontal_offset_within_line(first_line, 4, 8, 1), Some(5));
-
-        assert_eq!(
-            horizontal_offset_within_line(second_line, 7, 6, -1),
-            Some(6)
-        );
-        assert_eq!(horizontal_offset_within_line(second_line, 6, 5, -1), None);
-        assert_eq!(
-            horizontal_offset_within_line(second_line, 7, 3, -1),
-            Some(6)
-        );
+    fn arrows_cross_lines_and_skip_only_previewed_table_breaks() {
+        let mut e = hanji_editor::Editor::new("one\ntwo<br>\n| a<br>b | c |\n| --- | --- |");
+        assert_eq!(horizontal_target(&e, 3, 1, false), Some(4));
+        assert_eq!(horizontal_target(&e, 4, -1, false), Some(3));
+        assert_eq!(horizontal_target(&e, 7, 1, false), Some(8));
+        let pos = e.source().rfind("<br>").unwrap();
+        assert_eq!(horizontal_target(&e, pos, 1, false), Some(pos + 4));
+        e.set_source_mode(true);
+        assert_eq!(horizontal_target(&e, pos, 1, false), Some(pos + 1));
     }
 
     #[test]

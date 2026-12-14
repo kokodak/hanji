@@ -43,4 +43,5 @@ Shortcuts currently wired up in [`apps/hanji/src/main.rs`](../../apps/hanji/src/
 
 | Action | Shortcut |
 | --- | --- |
+| Toggle Markdown source | ⌘ Shift M |
 | Toggle file browser | ⌘ Shift E |

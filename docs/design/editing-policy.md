@@ -72,7 +72,7 @@ The renderer supplies hit-tested intent; `hanji-markdown` plans source edits; `h
 
 ## Selection, Navigation, and Clipboard
 
-- Horizontal and word movement resolve to grapheme-safe source offsets.
+- Horizontal movement crosses line breaks at grapheme boundaries. Table navigation skips in-cell breaks and confines word movement to the cell in preview.
 - Pixel-based vertical movement remains a platform responsibility because it depends on wrapping and layout.
 - Select all covers the entire Markdown source, including hidden syntax.
 - Copy and cut return selected Markdown source, including markers and destinations.

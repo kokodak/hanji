@@ -1122,6 +1122,34 @@ fn previous_char_with_start(source: &str, end: usize) -> Option<(usize, char)> {
     source[..end].char_indices().next_back()
 }
 
+pub fn project_source(document: &Document) -> MarkdownProjection<'_> {
+    let lines = (0..document.line_count())
+        .map(|index| {
+            let (range, source) = document_line(document, index);
+            let mut inlines = Vec::new();
+            push_text_inline(
+                &mut inlines,
+                source,
+                range.start,
+                0,
+                source.len(),
+                ProjectedInlineStyle::plain(),
+            );
+            ProjectedLine {
+                range,
+                source,
+                inlines,
+                kind: MarkdownLine::Paragraph,
+                marker_range: None,
+                code_block_range: None,
+                style_ranges: Vec::new(),
+                table: None,
+            }
+        })
+        .collect();
+    MarkdownProjection { lines }
+}
+
 pub fn project_document(document: &Document) -> MarkdownProjection<'_> {
     let mut lines = Vec::new();
     let mut line_index = 0;

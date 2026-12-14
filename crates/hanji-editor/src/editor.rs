@@ -17,6 +17,7 @@ use crate::{
 #[derive(Debug)]
 pub struct Editor {
     document: Document,
+    source_mode: bool,
     group: Option<(TextInputMode, TextRange)>,
     selection: TextSelection,
 }
@@ -25,6 +26,7 @@ impl Editor {
     pub fn new(source: impl Into<String>) -> Self {
         Self {
             document: Document::new(source),
+            source_mode: false,
             group: None,
             selection: TextSelection::caret(0),
         }
@@ -48,6 +50,9 @@ impl Editor {
             return None;
         }
 
+        if self.source_mode {
+            return self.source().get(range.start..range.end);
+        }
         let projection = project_document(&self.document);
         let mut expanded = range.start..range.end;
         if let Some(cell) = projection
@@ -99,7 +104,7 @@ impl Editor {
         let range = range.unwrap_or_else(|| self.selection.range());
         let source_range = range.start..range.end;
 
-        if matches!(mode, TextInputMode::Typing) {
+        if !self.source_mode && matches!(mode, TextInputMode::Typing) {
             if let Some(offset) = marker_skip_offset(self.source(), &source_range, &text) {
                 self.document.set_selection(Selection::caret(offset))?;
                 self.selection = TextSelection::caret(offset);
@@ -155,6 +160,19 @@ impl Editor {
 
         self.end_undo_group();
         match command {
+            Command::DeleteBackward if self.source_mode => {
+                self.document.execute(CoreCommand::DeleteBackward)?;
+            }
+            Command::DeleteForward if self.source_mode => {
+                self.document.execute(CoreCommand::DeleteForward)?;
+            }
+            Command::InsertNewline if self.source_mode => {
+                self.document.execute(CoreCommand::insert_text("\n"))?;
+            }
+            Command::Indent if self.source_mode && self.selection.range().is_empty() => {
+                self.document.execute(CoreCommand::insert_text("\t"))?;
+            }
+            Command::Indent | Command::Outdent if self.source_mode => {}
             Command::DeleteBackward => self.delete_backward()?,
             Command::DeleteWordBackward => self.delete_word_backward()?,
             Command::DeleteLineBackward => self.delete_line_backward()?,
@@ -187,8 +205,21 @@ impl Editor {
         Ok(self.update_since(before))
     }
 
+    pub fn source_mode(&self) -> bool {
+        self.source_mode
+    }
+
+    pub fn set_source_mode(&mut self, enabled: bool) {
+        self.end_undo_group();
+        self.source_mode = enabled;
+    }
+
     pub fn projection(&self) -> MarkdownProjection<'_> {
-        project_document(&self.document)
+        if self.source_mode {
+            hanji_markdown::project_source(&self.document)
+        } else {
+            project_document(&self.document)
+        }
     }
 
     pub fn can_undo(&self) -> bool {
@@ -385,6 +416,9 @@ impl Editor {
     }
 
     fn table_cell_at_offset(&self, offset: usize) -> Option<hanji_markdown::ProjectedTableCell> {
+        if self.source_mode || !self.source().contains('|') {
+            return None;
+        }
         let projection = project_document(&self.document);
         let cells = projection
             .lines()
@@ -490,6 +524,27 @@ struct State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_mode_exposes_every_line_without_implicit_edits() {
+        let source = "# **Title**\n| A | B |\n| --- | --- |\n- item";
+        let mut e = Editor::new(source);
+        e.set_selection(TextSelection::caret(e.len())).unwrap();
+        e.set_source_mode(true);
+        assert!(!e.can_undo());
+        for line in e.projection().lines() {
+            assert_eq!(line.visible_text(), line.source);
+            assert!(line.table_cells().is_empty());
+        }
+        e.execute(Command::InsertNewline).unwrap();
+        e.replace_text(TextInput::typing("**")).unwrap();
+        assert_eq!(e.source(), format!("{source}\n**"));
+        e.set_source_mode(false);
+        e.execute(Command::Undo).unwrap();
+        e.execute(Command::Undo).unwrap();
+        assert_eq!(e.source(), source);
+        assert_eq!(e.selection().head(), source.len());
+    }
 
     #[test]
     fn grouped_typing_stops_at_paste_selection_changes_and_explicit_breaks() {

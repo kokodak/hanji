@@ -30,4 +30,5 @@ pub use projection::{
     MarkdownInline, MarkdownLinkRanges, MarkdownMarkerRanges, MarkdownProjection, ProjectedInline,
     ProjectedInlineStyle, ProjectedLine, ProjectedSegment, ProjectedSegmentKind,
     ProjectedTableCell, ProjectedVisibleSegment, VisibleOffsetAffinity, project_document,
+    project_source,
 };

@@ -26,20 +26,18 @@ use hanji_core::{byte_offset_to_utf16, utf16_range_to_byte};
 use hanji_editor::{
     Command as EditorCommand, Editor, TextInput, TextPosition, TextRange, TextSelection,
 };
-use hanji_markdown::{
-    MarkdownLine, MarkdownTableLine, ProjectedTableCell, table_cell_at_offset,
-    table_horizontal_caret_offset, table_line_break_caret_offset,
-};
+use hanji_markdown::{MarkdownLine, MarkdownTableLine, ProjectedTableCell, table_cell_at_offset};
 #[cfg(test)]
 use hanji_markdown::{
     TABLE_LINE_BREAK_SOURCE, project_document, table_cell_line_start_for_offset,
-    table_line_break_delete_edit, table_newline_edit,
+    table_horizontal_caret_offset, table_line_break_caret_offset, table_line_break_delete_edit,
+    table_newline_edit,
 };
 use hanji_storage::DocumentSession;
 
 use editing::{
     MarkerHitMode, bounds_contains_point, document_selection_range,
-    drag_distance_exceeds_threshold, extension_points_for_selection, horizontal_offset_within_line,
+    drag_distance_exceeds_threshold, extension_points_for_selection, horizontal_target,
     line_marker_hit_offset, selected_source_text, selection_is_reversed,
 };
 use external::external_url_command;
@@ -352,6 +350,7 @@ fn configure_app_actions(cx: &mut App) {
         KeyBinding::new("cmd-i", ToggleItalic, None),
         KeyBinding::new("cmd-e", ToggleCode, None),
         KeyBinding::new("cmd-k", InsertLink, None),
+        KeyBinding::new("cmd-shift-m", ToggleSource, None),
         KeyBinding::new("cmd-shift-e", ToggleFileBrowser, None),
         KeyBinding::new("cmd-a", SelectAll, None),
         KeyBinding::new("cmd-c", Copy, None),
@@ -417,6 +416,7 @@ actions!(
         ToggleItalic,
         ToggleCode,
         InsertLink,
+        ToggleSource,
         ToggleFileBrowser,
         OpenFolder,
         SelectAll,
@@ -564,17 +564,7 @@ impl Hanji {
         let document = self.session.editor();
         let range = document.selection().range();
         let offset = if range.is_empty() {
-            self.table_horizontal_caret_offset(range.start, -1)
-                .or_else(|| table_line_break_caret_offset(document.source(), range.start, -1))
-                .or_else(|| {
-                    document
-                        .previous_grapheme_offset(range.start)
-                        .ok()
-                        .flatten()
-                        .and_then(|offset| {
-                            self.horizontal_offset_within_current_line(range.start, offset, -1)
-                        })
-                })
+            horizontal_target(document, range.start, -1, false)
         } else {
             Some(range.start)
         };
@@ -594,13 +584,7 @@ impl Hanji {
         let document = self.session.editor();
         let range = document.selection().range();
         let offset = if range.is_empty() {
-            document
-                .previous_word_offset(range.start)
-                .ok()
-                .flatten()
-                .and_then(|offset| {
-                    self.horizontal_offset_within_current_line(range.start, offset, -1)
-                })
+            horizontal_target(document, range.start, -1, true)
         } else {
             Some(range.start)
         };
@@ -620,17 +604,7 @@ impl Hanji {
         let document = self.session.editor();
         let range = document.selection().range();
         let offset = if range.is_empty() {
-            self.table_horizontal_caret_offset(range.end, 1)
-                .or_else(|| table_line_break_caret_offset(document.source(), range.end, 1))
-                .or_else(|| {
-                    document
-                        .next_grapheme_offset(range.end)
-                        .ok()
-                        .flatten()
-                        .and_then(|offset| {
-                            self.horizontal_offset_within_current_line(range.end, offset, 1)
-                        })
-                })
+            horizontal_target(document, range.end, 1, false)
         } else {
             Some(range.end)
         };
@@ -650,11 +624,7 @@ impl Hanji {
         let document = self.session.editor();
         let range = document.selection().range();
         let offset = if range.is_empty() {
-            document
-                .next_word_offset(range.end)
-                .ok()
-                .flatten()
-                .and_then(|offset| self.horizontal_offset_within_current_line(range.end, offset, 1))
+            horizontal_target(document, range.end, 1, true)
         } else {
             Some(range.end)
         };
@@ -782,6 +752,30 @@ impl Hanji {
             window,
             cx,
         );
+    }
+
+    fn toggle_source(&mut self, _: &ToggleSource, window: &mut Window, cx: &mut Context<Self>) {
+        self.session
+            .set_source_mode(!self.session.editor().source_mode());
+        self.marked_range = None;
+        self.table_cell_selection = None;
+        self.last_task_markers.clear();
+        self.last_link_hitboxes.clear();
+        self.clear_hovered_link(cx);
+        self.clear_preferred_vertical_target();
+        self.reset_caret_blink();
+        self.reveal_after_layout(window, cx);
+        cx.notify();
+    }
+
+    fn reveal_after_layout(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.weak_entity();
+        window.on_next_frame(move |_, cx| {
+            let _ = view.update(cx, |editor, cx| {
+                editor.scroll_selection_into_view();
+                cx.notify();
+            });
+        });
     }
 
     fn toggle_file_browser(
@@ -1624,15 +1618,7 @@ impl Hanji {
     fn extend_selection_horizontally(&mut self, direction: isize, cx: &mut Context<Self>) {
         let document = self.session.editor();
         let (anchor, head) = self.selection_extension_points(direction);
-        let offset = table_line_break_caret_offset(document.source(), head, direction)
-            .or_else(|| {
-                if direction < 0 {
-                    document.previous_grapheme_offset(head).ok().flatten()
-                } else {
-                    document.next_grapheme_offset(head).ok().flatten()
-                }
-            })
-            .and_then(|offset| self.horizontal_offset_within_current_line(head, offset, direction));
+        let offset = horizontal_target(document, head, direction, false);
 
         if let Some(offset) = offset {
             self.select_from_anchor_to(anchor, offset, None, cx);
@@ -1661,12 +1647,7 @@ impl Hanji {
     fn extend_selection_by_word(&mut self, direction: isize, cx: &mut Context<Self>) {
         let document = self.session.editor();
         let (anchor, head) = self.selection_extension_points(direction);
-        let offset = if direction < 0 {
-            document.previous_word_offset(head).ok().flatten()
-        } else {
-            document.next_word_offset(head).ok().flatten()
-        }
-        .and_then(|offset| self.horizontal_offset_within_current_line(head, offset, direction));
+        let offset = horizontal_target(document, head, direction, true);
 
         if let Some(offset) = offset {
             self.select_from_anchor_to(anchor, offset, None, cx);
@@ -1778,6 +1759,9 @@ impl Hanji {
     }
 
     fn table_cells(&self) -> Vec<ProjectedTableCell> {
+        if self.session.editor().source_mode() || !self.session.editor().source().contains('|') {
+            return Vec::new();
+        }
         self.session
             .editor()
             .projection()
@@ -1797,10 +1781,6 @@ impl Hanji {
 
     fn table_cell_at_offset(&self, offset: usize) -> Option<ProjectedTableCell> {
         table_cell_at_offset(&self.table_cells(), offset)
-    }
-
-    fn table_horizontal_caret_offset(&self, offset: usize, direction: isize) -> Option<usize> {
-        table_horizontal_caret_offset(&self.table_cells(), offset, direction)
     }
 
     fn snap_table_caret_range(&self, range: Range<usize>) -> Range<usize> {
@@ -1941,8 +1921,10 @@ impl Hanji {
 
     fn line_range_for_offset(&self, offset: usize) -> Option<TextRange> {
         let document = self.session.editor();
+        if let Some(cell) = self.table_cell_at_offset(offset) {
+            return Some(cell.content_range);
+        }
         let line_index = document.line_index_at_offset(offset).ok()?;
-
         document.line_range(line_index)
     }
 
@@ -1952,17 +1934,6 @@ impl Hanji {
             .word_range_at_offset(offset)
             .ok()
             .flatten()
-    }
-
-    fn horizontal_offset_within_current_line(
-        &self,
-        origin: usize,
-        candidate: usize,
-        direction: isize,
-    ) -> Option<usize> {
-        let line_range = self.line_range_for_offset(origin)?;
-
-        horizontal_offset_within_line(line_range, origin, candidate, direction)
     }
 
     fn index_for_mouse_position(&self, position: gpui::Point<Pixels>) -> usize {
@@ -2194,6 +2165,9 @@ impl Hanji {
             self.document_label()
         };
 
+        if self.session.editor().source_mode() {
+            status_detail.push_str(" · Source");
+        }
         if let Some(message) = self
             .status_message
             .as_deref()
@@ -2781,6 +2755,7 @@ impl Render for Hanji {
             .on_action(cx.listener(Self::toggle_italic))
             .on_action(cx.listener(Self::toggle_code))
             .on_action(cx.listener(Self::insert_link))
+            .on_action(cx.listener(Self::toggle_source))
             .on_action(cx.listener(Self::toggle_file_browser))
             .on_action(cx.listener(Self::open_folder))
             .on_action(cx.listener(Self::select_all))

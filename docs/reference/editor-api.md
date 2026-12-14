@@ -43,10 +43,13 @@ pub fn len(&self) -> usize;
 pub fn is_empty(&self) -> bool;
 pub fn selected_source(&self) -> Option<&str>;
 pub const fn selection(&self) -> TextSelection;
+pub fn source_mode(&self) -> bool;
 pub fn projection(&self) -> MarkdownProjection<'_>;
 pub fn can_undo(&self) -> bool;
 pub fn can_redo(&self) -> bool;
 ```
+
+`set_source_mode(bool)` changes presentation and disables implicit Markdown edits without modifying text, history, or selection.
 
 The borrowed projection is a Rust renderer contract. It is not suitable as a direct JavaScript binding because its data borrows the editor source.
 
