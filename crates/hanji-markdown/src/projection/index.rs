@@ -138,9 +138,16 @@ impl MarkdownIndex {
         }
     }
 
+    pub(crate) fn matches_markdown(&self, document: &Document) -> bool {
+        !self.source_mode && self.snapshot.borrow_owner().same_text(document)
+    }
+
     /// Reuse unchanged block metadata. Borrowed inline results and reference
     /// destinations always come from the new snapshot, even for shifted rows.
     pub fn update(&mut self, document: &Document) {
+        if self.snapshot.borrow_owner().same_text(document) {
+            return;
+        }
         if self.source_mode {
             *self = Self::new(document, true);
             return;
@@ -189,6 +196,14 @@ impl MarkdownIndex {
         rows.unwrap_or_default().filter_map(|i| self.line(i))
     }
 
+    pub fn renumber_list(
+        &self,
+        changed: TextRange,
+        first: Option<u64>,
+    ) -> Option<hanji_core::Transaction> {
+        crate::editing::renumber_indexed(self.snapshot.borrow_owner(), self, changed, first)
+    }
+
     pub fn table_edit(
         &self,
         offset: usize,
@@ -225,6 +240,26 @@ mod tests {
                 .filter(|cell| cell.get().is_some())
                 .count()
         })
+    }
+
+    #[test]
+    fn formatting_reads_just_the_selection_and_rejects_stale_offsets() {
+        use crate::MarkdownCommand;
+        use hanji_core::Selection;
+        let mut document = Document::new("top\n**middle**\nend");
+        let index = MarkdownIndex::new(&document, false);
+        document
+            .set_selection(Selection::single(TextRange::new(6, 12)))
+            .unwrap();
+        index
+            .execute_command(&mut document, MarkdownCommand::ToggleStrong)
+            .unwrap();
+        assert_eq!(document.text(), "top\nmiddle\nend");
+        assert_eq!(expanded(&index), 1);
+        index
+            .execute_command(&mut document, MarkdownCommand::ToggleStrong)
+            .unwrap();
+        assert_eq!(document.text(), "top\n**middle**\nend");
     }
 
     #[test]

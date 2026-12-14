@@ -228,15 +228,18 @@ pub fn renumber_list(
     changed: TextRange,
     first: Option<u64>,
 ) -> Option<hanji_core::Transaction> {
-    use crate::{MarkdownLine, project_document};
-    let projection = project_document(document);
-    let lines = projection.lines();
+    crate::MarkdownIndex::new(document, false).renumber_list(changed, first)
+}
+
+pub(crate) fn renumber_indexed(
+    document: &hanji_core::Document,
+    projection: &crate::MarkdownIndex,
+    changed: TextRange,
+    first: Option<u64>,
+) -> Option<hanji_core::Transaction> {
+    use crate::MarkdownLine;
     let current = document.line_index_at_offset(changed.start).ok()?;
-    let is_item = |index: usize| {
-        lines
-            .get(index)
-            .is_some_and(|l| matches!(l.kind, MarkdownLine::ListItem { .. }))
-    };
+    let is_item = |i| matches!(projection.line_kind(i), Some(MarkdownLine::ListItem { .. }));
     if !is_item(current) {
         return None;
     }
@@ -246,14 +249,16 @@ pub fn renumber_list(
     }
     let mut levels: Vec<(usize, OrderedListDelimiter, u64)> = Vec::new();
     let mut edits = Vec::new();
-    for (index, line) in lines.iter().enumerate().skip(start) {
-        let MarkdownLine::ListItem { marker, .. } = line.kind else {
+    for index in start..projection.line_count() {
+        let Some(MarkdownLine::ListItem { marker, .. }) = projection.line_kind(index) else {
             break;
         };
-        if blockquote_content_start(line.source).is_some() {
+        let range = document.line_range(index)?;
+        let source = &document.text()[range.start..range.end];
+        if blockquote_content_start(source).is_some() {
             break;
         }
-        let indent = list_indent_len(line.source);
+        let indent = list_indent_len(source);
         while levels.last().is_some_and(|level| level.0 > indent) {
             levels.pop();
         }
@@ -280,11 +285,11 @@ pub fn renumber_list(
         };
         levels.push((indent, delimiter, next));
         if next != number {
-            let digits = line.source[indent..]
+            let digits = source[indent..]
                 .bytes()
                 .take_while(u8::is_ascii_digit)
                 .count();
-            let pos = line.range.start + indent;
+            let pos = range.start + indent;
             edits.push(TextEdit::replace(
                 TextRange::new(pos, pos + digits),
                 next.to_string(),

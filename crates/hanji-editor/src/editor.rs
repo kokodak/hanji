@@ -3,10 +3,10 @@ use hanji_core::{
 };
 use hanji_markdown::{
     ListIndentDirection, MarkdownCommand, MarkdownIndex, MarkdownLine, MarkdownProjection,
-    blockquote_newline_edit_for_line, execute_markdown_command, list_indent_edit,
-    list_newline_edit_for_line, marker_autocomplete_edit, marker_skip_offset, project_document,
-    table_cell_at_offset, table_cell_line_start_for_offset, table_line_break_delete_edit,
-    table_newline_edit, task_marker_state_char_range,
+    blockquote_newline_edit_for_line, list_indent_edit, list_newline_edit_for_line,
+    marker_autocomplete_edit, marker_skip_offset, project_document, table_cell_at_offset,
+    table_cell_line_start_for_offset, table_line_break_delete_edit, table_newline_edit,
+    task_marker_state_char_range,
 };
 
 use crate::{
@@ -274,16 +274,16 @@ impl Editor {
             Command::Indent => self.change_list_indent(ListIndentDirection::Increase)?,
             Command::Outdent => self.change_list_indent(ListIndentDirection::Decrease)?,
             Command::ToggleStrong => {
-                execute_markdown_command(&mut self.document, MarkdownCommand::ToggleStrong)?;
+                self.format(MarkdownCommand::ToggleStrong)?;
             }
             Command::ToggleEmphasis => {
-                execute_markdown_command(&mut self.document, MarkdownCommand::ToggleEmphasis)?;
+                self.format(MarkdownCommand::ToggleEmphasis)?;
             }
             Command::ToggleCode => {
-                execute_markdown_command(&mut self.document, MarkdownCommand::ToggleCode)?;
+                self.format(MarkdownCommand::ToggleCode)?;
             }
             Command::InsertLink => {
-                execute_markdown_command(&mut self.document, MarkdownCommand::InsertLink)?;
+                self.format(MarkdownCommand::InsertLink)?;
             }
             Command::SelectCodeLanguage => {
                 let offset = self.selection.head();
@@ -322,17 +322,28 @@ impl Editor {
                     }
                     _ => None,
                 };
-                if let Some(update) = hanji_markdown::renumber_list(
-                    &self.document,
-                    self.document.selection().primary(),
-                    first,
-                ) {
+                // The list planner needs the rows after the first structural edit.
+                if let Some(index) = self.projection_cache.get_mut() {
+                    index.update(&self.document);
+                }
+                if let Some(update) = self
+                    .markdown_index()
+                    .renumber_list(self.document.selection().primary(), first)
+                {
                     self.document.apply_grouped(update, true)?;
                 }
             }
         }
         self.sync_selection_from_document();
         Ok(self.update_since(before))
+    }
+
+    fn format(&mut self, command: MarkdownCommand) -> Result<(), Error> {
+        let index = self
+            .projection_cache
+            .get_or_init(|| MarkdownIndex::new(&self.document, false));
+        index.execute_command(&mut self.document, command)?;
+        Ok(())
     }
 
     pub fn outline(&self) -> Vec<Heading> {
@@ -700,9 +711,9 @@ impl Editor {
         let text_changed = !self.document.same_text(&before.source);
         if text_changed {
             self.source_cache.take();
-            if let Some(index) = self.projection_cache.get_mut() {
-                index.update(&self.document);
-            }
+        }
+        if let Some(index) = self.projection_cache.get_mut() {
+            index.update(&self.document);
         }
         Update::new(
             text_changed,

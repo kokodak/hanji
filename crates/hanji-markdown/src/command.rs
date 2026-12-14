@@ -1,6 +1,6 @@
 use hanji_core::{Document, EditError, Selection, TextEdit, TextRange, Transaction};
 
-use crate::projection::{MarkdownInline, MarkdownMarkerRanges, project_document};
+use crate::projection::{MarkdownIndex, MarkdownInline, MarkdownMarkerRanges, project_document};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MarkdownCommand {
@@ -26,30 +26,60 @@ pub fn execute_markdown_command(
     document: &mut Document,
     command: MarkdownCommand,
 ) -> Result<bool, MarkdownCommandError> {
-    match command {
-        MarkdownCommand::ToggleStrong => toggle_strong(document),
-        MarkdownCommand::ToggleEmphasis => toggle_emphasis(document),
-        MarkdownCommand::ToggleCode => toggle_code(document),
-        MarkdownCommand::InsertLink => insert_link(document),
+    let index = MarkdownIndex::new(document, false);
+    index.apply_command(document, command)
+}
+
+impl MarkdownIndex {
+    pub fn execute_command(
+        &self,
+        document: &mut Document,
+        command: MarkdownCommand,
+    ) -> Result<bool, MarkdownCommandError> {
+        if self.matches_markdown(document) {
+            self.apply_command(document, command)
+        } else {
+            execute_markdown_command(document, command)
+        }
+    }
+
+    fn apply_command(
+        &self,
+        document: &mut Document,
+        command: MarkdownCommand,
+    ) -> Result<bool, MarkdownCommandError> {
+        match command {
+            MarkdownCommand::ToggleStrong => toggle_delimited(document, "**", self),
+            MarkdownCommand::ToggleEmphasis => toggle_delimited(document, "*", self),
+            MarkdownCommand::ToggleCode => toggle_delimited(document, "`", self),
+            MarkdownCommand::InsertLink => insert_link_at_selection(document, self),
+        }
     }
 }
 
 pub fn toggle_strong(document: &mut Document) -> Result<bool, MarkdownCommandError> {
-    toggle_delimited(document, "**")
+    execute_markdown_command(document, MarkdownCommand::ToggleStrong)
 }
 
 pub fn toggle_emphasis(document: &mut Document) -> Result<bool, MarkdownCommandError> {
-    toggle_delimited(document, "*")
+    execute_markdown_command(document, MarkdownCommand::ToggleEmphasis)
 }
 
 pub fn toggle_code(document: &mut Document) -> Result<bool, MarkdownCommandError> {
-    toggle_delimited(document, "`")
+    execute_markdown_command(document, MarkdownCommand::ToggleCode)
 }
 
 pub fn insert_link(document: &mut Document) -> Result<bool, MarkdownCommandError> {
+    execute_markdown_command(document, MarkdownCommand::InsertLink)
+}
+
+fn insert_link_at_selection(
+    document: &mut Document,
+    index: &MarkdownIndex,
+) -> Result<bool, MarkdownCommandError> {
     let range = single_selection_range(document)?;
 
-    if let Some(destination) = existing_link_destination_range(document.text(), range) {
+    if let Some(destination) = existing_link_destination_range(index, range) {
         document.set_selection(Selection::single(destination))?;
         return Ok(true);
     }
@@ -76,6 +106,7 @@ pub fn insert_link(document: &mut Document) -> Result<bool, MarkdownCommandError
 fn toggle_delimited(
     document: &mut Document,
     marker: &'static str,
+    index: &MarkdownIndex,
 ) -> Result<bool, MarkdownCommandError> {
     let range = single_selection_range(document)?;
 
@@ -101,10 +132,10 @@ fn toggle_delimited(
         return Ok(true);
     }
     if document.text()[range.start..range.end].contains('\n') {
-        return format_lines(document, range, marker);
+        return format_lines(document, range, marker, index);
     }
 
-    if let Some((outer, inner, current)) = delimited_range(document, range, marker) {
+    if let Some((outer, inner, current)) = delimited_range(document, range, marker, index) {
         let new_marker = match (current, marker) {
             ("__", "*") | ("_", "**") => "___",
             ("___", "*") => "__",
@@ -144,11 +175,13 @@ fn format_lines(
     document: &mut Document,
     selection: TextRange,
     marker: &str,
+    index: &MarkdownIndex,
 ) -> Result<bool, MarkdownCommandError> {
     use crate::MarkdownLine;
-    let projection = project_document(document);
+    let first = document.line_index_at_offset(selection.start)?;
+    let last = document.line_index_at_offset(selection.end)?;
     let mut targets = Vec::new();
-    for line in projection.lines() {
+    for line in (first..=last).filter_map(|i| index.line(i)) {
         if line.range.end <= selection.start
             || line.range.start >= selection.end
             || matches!(
@@ -308,24 +341,17 @@ fn remove_ranges(source: &str, mut ranges: Vec<TextRange>) -> String {
     text
 }
 
-fn existing_link_destination_range(text: &str, range: TextRange) -> Option<TextRange> {
-    let document = Document::new(text);
-    let projection = project_document(&document);
-
-    for line in projection.lines() {
-        for inline in &line.inlines {
-            let (MarkdownInline::Link { markers } | MarkdownInline::Image { markers }) =
-                inline.kind
-            else {
-                continue;
-            };
-            let link_range = TextRange::new(markers.opening.start, markers.closing.end);
-            if range_targets_source(range, link_range) {
-                return Some(markers.destination);
-            }
+fn existing_link_destination_range(index: &MarkdownIndex, range: TextRange) -> Option<TextRange> {
+    for inline in &index.line_at_offset(range.start)?.inlines {
+        let (MarkdownInline::Link { markers } | MarkdownInline::Image { markers }) = inline.kind
+        else {
+            continue;
+        };
+        let link_range = TextRange::new(markers.opening.start, markers.closing.end);
+        if range_targets_source(range, link_range) {
+            return Some(markers.destination);
         }
     }
-
     None
 }
 
@@ -369,11 +395,9 @@ fn delimited_range<'a>(
     document: &'a Document,
     range: TextRange,
     marker: &str,
+    index: &MarkdownIndex,
 ) -> Option<(TextRange, TextRange, &'a str)> {
-    let projection = project_document(document);
-    let line = projection
-        .lines()
-        .get(document.line_index_at_offset(range.start).ok()?)?;
+    let line = index.line_at_offset(range.start)?;
     let pairs = line
         .style_marker_ranges()
         .chain(line.inlines.iter().filter_map(|inline| match inline.kind {
