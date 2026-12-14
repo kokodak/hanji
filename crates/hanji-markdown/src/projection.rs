@@ -2542,6 +2542,23 @@ fn escape_spans(source: &str, start: usize, end: usize) -> Vec<EscapeSpan> {
     spans
 }
 
+pub(crate) fn inline_code_at(source: &str, offset: usize) -> bool {
+    code_spans(source, 0, source.len())
+        .iter()
+        .any(|span| span.opening_start < offset && offset <= span.closing_start)
+}
+
+pub(crate) fn strong_marker_count(line: &str) -> usize {
+    let code = code_spans(line, 0, line.len());
+    line.match_indices("**")
+        .filter(|(i, _)| !is_escaped(line, *i) && !is_inside_code_span(*i, &code))
+        .count()
+}
+
+pub(crate) fn is_escaped_marker(source: &str, offset: usize) -> bool {
+    is_escaped(source, offset)
+}
+
 fn code_spans(source: &str, start: usize, end: usize) -> Vec<CodeSpan> {
     let mut spans = Vec::new();
     let mut search_start = start;

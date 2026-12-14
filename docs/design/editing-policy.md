@@ -37,6 +37,8 @@ Typing policy currently supports:
 - wrapping a selection with supported delimiter input while preserving the selection;
 - leaving ambiguous, malformed, or unsupported marker input as literal source.
 
+Marker matching is confined to the current line and skips inline code and escaped stars. Inside fenced code, Enter keeps the indentation and Tab or Shift Tab changes it by two spaces. List and quote continuation are inactive there.
+
 Autocomplete is a convenience over source. It must not normalize unrelated Markdown or create hidden state.
 
 ## Structural Newline Policy
@@ -52,7 +54,7 @@ Autocomplete is a convenience over source. It must not normalize unrelated Markd
 
 ## Formatting Commands
 
-Formatting commands carry stronger semantic intent than raw delimiter typing. They may replace an equivalent recognized wrapper while preserving other syntax. The link command wraps selected single-line source with a placeholder destination; inside an existing link it selects the destination without changing source.
+Formatting commands carry stronger semantic intent than raw delimiter typing. They may replace an equivalent recognized wrapper while preserving other syntax. Bold and italic toggle independently on an exact projected span, including combined triple markers. The link command wraps selected single-line source with a placeholder destination; inside an existing link it selects the destination without changing source.
 
 ## Tables and Source-Aware Interaction
 

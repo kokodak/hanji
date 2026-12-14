@@ -50,7 +50,7 @@ The semantic reveal rules are defined in [Live Preview](../design/live-preview.m
 
 ## Editing Assistance
 
-- Strong and fenced-code marker completion for unambiguous typing.
+- Strong and fenced-code marker completion for unambiguous typing outside literal code. Fenced code preserves indentation on Enter.
 - Selection wrapping with supported marker input.
 - Strong-marker skipping and paired Backspace cleanup.
 - Blockquote and list continuation or exit on newline.

@@ -314,11 +314,15 @@ impl Editor {
 
         let table_edit = {
             let projection = project_document(&self.document);
-            projection
-                .lines()
-                .iter()
-                .find(|line| line.range.start <= range.start && range.end <= line.range.end)
-                .and_then(|line| table_newline_edit(line.table_cells(), &source_range))
+            let line = &projection.lines()[self.document.line_index_at_offset(range.start)?];
+            if matches!(line.kind, MarkdownLine::CodeBlock { .. }) {
+                let prefix = &self.source()[line.range.start..range.start];
+                let indent = &prefix[..prefix.len() - prefix.trim_start_matches([' ', '\t']).len()];
+                let replacement = format!("\n{indent}");
+                let caret = range.start + replacement.len();
+                return self.apply_replacement(source_range, replacement, caret..caret);
+            }
+            table_newline_edit(line.table_cells(), &source_range)
         };
         if let Some((range, replacement, selection_after)) = table_edit {
             self.apply_replacement(range, replacement, selection_after)?;
@@ -454,6 +458,44 @@ struct State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn code_is_literal_and_does_not_affect_later_markers() {
+        for (source, pos) in [("```py\n\n```", 6), ("``", 1)] {
+            let mut editor = Editor::new(source);
+            editor.set_selection(TextSelection::caret(pos)).unwrap();
+            for ch in "2 ** 3".chars() {
+                editor
+                    .replace_text(TextInput::typing(ch.to_string()))
+                    .unwrap();
+            }
+            assert_eq!(&editor.source()[pos..], format!("2 ** 3{}", &source[pos..]));
+        }
+        for source in ["`2 ** 3` ", "```py\n2 ** 3\n```\n", "unfinished **\n"] {
+            let mut e = Editor::new(source);
+            e.set_selection(TextSelection::caret(e.len())).unwrap();
+            e.replace_text(TextInput::typing("**")).unwrap();
+            e.execute(Command::DeleteBackward).unwrap();
+            assert_eq!(e.source(), source);
+            for ch in "**note*".chars() {
+                e.replace_text(TextInput::typing(ch.to_string())).unwrap();
+            }
+            assert_eq!(e.source(), format!("{source}**note**"));
+            assert_eq!(e.selection().head(), e.len());
+        }
+    }
+
+    #[test]
+    fn fenced_lines_keep_indentation_without_list_or_quote_continuation() {
+        let mut e = Editor::new("```\n  - item\n> text\n```");
+        e.set_selection(TextSelection::caret(12)).unwrap();
+        e.execute(Command::InsertNewline).unwrap();
+        assert_eq!(e.source(), "```\n  - item\n  \n> text\n```");
+        e.execute(Command::Indent).unwrap();
+        assert_eq!(e.source(), "```\n  - item\n    \n> text\n```");
+        e.execute(Command::Outdent).unwrap();
+        assert_eq!(e.source(), "```\n  - item\n  \n> text\n```");
+    }
 
     #[test]
     fn executes_text_and_markdown_commands_through_one_facade() {

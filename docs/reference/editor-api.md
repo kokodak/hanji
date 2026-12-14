@@ -118,7 +118,7 @@ let replacement = TextInput::typing("Hanji")
 | `DeleteLineBackward` | Delete selection or source to the current line start. |
 | `DeleteForward` | Delete selection or next grapheme. |
 | `InsertNewline` | Apply blockquote, list, table, or plain newline policy. |
-| `Indent` / `Outdent` | Change indentation for selected list lines. |
+| `Indent` / `Outdent` | Change indentation for list items and fenced code lines. |
 | `ToggleStrong` | Toggle strong formatting. |
 | `ToggleEmphasis` | Toggle emphasis formatting. |
 | `ToggleCode` | Toggle inline code formatting. |

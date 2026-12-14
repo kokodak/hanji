@@ -79,23 +79,22 @@ fn toggle_delimited(
         return Ok(false);
     }
 
-    let marker_len = marker.len();
-
-    if let Some(unwrapped_range) = delimited_range(document.text(), range, marker) {
+    if let Some((outer, inner, current)) = delimited_range(document, range, marker) {
+        let new_marker = match (current, marker) {
+            ("**", "*") | ("*", "**") => "***",
+            ("***", "*") => "**",
+            ("***", "**") => "*",
+            _ => "",
+        };
+        let start = outer.start + new_marker.len();
         document.apply(Transaction::new(
             vec![
-                TextEdit::replace(
-                    TextRange::new(unwrapped_range.end, unwrapped_range.end + marker_len),
-                    "",
-                ),
-                TextEdit::replace(
-                    TextRange::new(unwrapped_range.start - marker_len, unwrapped_range.start),
-                    "",
-                ),
+                TextEdit::replace(TextRange::new(outer.start, inner.start), new_marker),
+                TextEdit::replace(TextRange::new(inner.end, outer.end), new_marker),
             ],
             Some(Selection::single(TextRange::new(
-                unwrapped_range.start - marker_len,
-                unwrapped_range.end - marker_len,
+                start,
+                start + inner.len(),
             ))),
         ))?;
     } else {
@@ -264,35 +263,75 @@ fn single_selection_range(document: &Document) -> Result<TextRange, MarkdownComm
     Ok(ranges[0])
 }
 
-fn delimited_range(text: &str, range: TextRange, marker: &str) -> Option<TextRange> {
-    let bytes = text.as_bytes();
-    let marker = marker.as_bytes();
-    let marker_len = marker.len();
-
-    if range.start >= marker_len
-        && range.end + marker_len <= text.len()
-        && bytes.get(range.start - marker_len..range.start) == Some(marker)
-        && bytes.get(range.end..range.end + marker_len) == Some(marker)
-    {
-        return Some(range);
+fn delimited_range<'a>(
+    document: &'a Document,
+    range: TextRange,
+    marker: &str,
+) -> Option<(TextRange, TextRange, &'a str)> {
+    let projection = project_document(document);
+    let line = projection
+        .lines()
+        .get(document.line_index_at_offset(range.start).ok()?)?;
+    let pairs = line
+        .style_marker_ranges()
+        .chain(line.inlines.iter().filter_map(|inline| match inline.kind {
+            MarkdownInline::Strong { markers }
+            | MarkdownInline::Emphasis { markers }
+            | MarkdownInline::Code { markers } => Some(markers),
+            _ => None,
+        }));
+    for pair in pairs {
+        let current = &document.text()[pair.opening.start..pair.opening.end];
+        if current != marker && !(current.starts_with('*') && marker.starts_with('*')) {
+            continue;
+        }
+        let outer = TextRange::new(pair.opening.start, pair.closing.end);
+        let inner = TextRange::new(pair.opening.end, pair.closing.start);
+        if range == outer || range == inner {
+            return Some((outer, inner, current));
+        }
     }
-
-    if range.len() >= marker_len * 2
-        && bytes.get(range.start..range.start + marker_len) == Some(marker)
-        && bytes.get(range.end - marker_len..range.end) == Some(marker)
-    {
-        return Some(TextRange::new(
-            range.start + marker_len,
-            range.end - marker_len,
-        ));
-    }
-
     None
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn toggling_emphasis_and_strong_commutes_and_preserves_selection() {
+        for first in [
+            MarkdownCommand::ToggleStrong,
+            MarkdownCommand::ToggleEmphasis,
+        ] {
+            let second = if first == MarkdownCommand::ToggleStrong {
+                MarkdownCommand::ToggleEmphasis
+            } else {
+                MarkdownCommand::ToggleStrong
+            };
+            let mut d = Document::new("note");
+            d.set_selection(Selection::single(TextRange::new(0, 4)))
+                .unwrap();
+            for command in [first, second] {
+                execute_markdown_command(&mut d, command).unwrap();
+            }
+            assert_eq!(d.text(), "***note***");
+            assert_eq!(d.selection().primary(), TextRange::new(3, 7));
+            for command in [first, second] {
+                execute_markdown_command(&mut d, command).unwrap();
+            }
+            assert_eq!(d.text(), "note");
+        }
+    }
+
+    #[test]
+    fn separate_spans_do_not_form_one_outer_pair() {
+        let mut d = Document::new("**one** and **two**");
+        d.set_selection(Selection::single(TextRange::new(0, d.len())))
+            .unwrap();
+        toggle_strong(&mut d).unwrap();
+        assert_eq!(d.text(), "**one and two**");
+    }
 
     #[test]
     fn toggle_strong_wraps_selection() {

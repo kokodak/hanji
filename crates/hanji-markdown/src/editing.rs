@@ -89,10 +89,32 @@ pub fn list_indent_edit(
     range: &Range<usize>,
     direction: ListIndentDirection,
 ) -> Option<(Vec<TextEdit>, Range<usize>)> {
-    let edits = selected_list_line_ranges(text, range)
-        .into_iter()
-        .filter_map(|line_range| list_indent_edit_for_line(text, line_range, direction))
-        .collect::<Vec<_>>();
+    let mut edits = Vec::new();
+    let mut fence = None;
+    for line_range in selected_list_line_ranges(text, range) {
+        let source = &text[line_range.start..line_range.end];
+        let content = if let Some(CodeFence { marker, marker_len }) = fence {
+            if is_closing_code_fence(source, marker, marker_len) {
+                fence = None;
+                continue;
+            }
+            true
+        } else {
+            fence = opening_code_fence(source);
+            if fence.is_some() {
+                continue;
+            }
+            false
+        };
+        if line_range.end < range.start {
+            continue;
+        }
+        if content || list_item(source).is_some() {
+            if let Some(edit) = indent_edit_for_line(text, line_range, direction) {
+                edits.push(edit);
+            }
+        }
+    }
 
     if edits.is_empty() {
         return None;
@@ -112,7 +134,7 @@ fn selected_list_line_ranges(text: &str, range: &Range<usize>) -> Vec<TextRange>
             .find('\n')
             .map_or(text.len(), |offset| line_start + offset);
 
-        if line_end >= range.start && line_start <= effective_end {
+        if line_start <= effective_end {
             line_ranges.push(TextRange::new(line_start, line_end));
         }
 
@@ -138,13 +160,12 @@ fn effective_line_selection_end(text: &str, range: &Range<usize>) -> usize {
     }
 }
 
-fn list_indent_edit_for_line(
+fn indent_edit_for_line(
     text: &str,
     line_range: TextRange,
     direction: ListIndentDirection,
 ) -> Option<TextEdit> {
     let line_source = text.get(line_range.start..line_range.end)?;
-    list_item(line_source)?;
 
     match direction {
         ListIndentDirection::Increase => Some(TextEdit::insert(
@@ -198,6 +219,15 @@ pub fn marker_autocomplete_edit(
     range: &Range<usize>,
     new_text: &str,
 ) -> Option<(Range<usize>, String, Range<usize>)> {
+    if !matches!(
+        new_text,
+        "*" | "**" | "***" | "~" | "~~" | "~~~" | "`" | "``" | "```"
+    ) {
+        return None;
+    }
+    if literal_context(text, range.start) {
+        return None;
+    }
     if range.start != range.end {
         return marker_wrap_selection_edit(text, range, new_text);
     }
@@ -211,11 +241,14 @@ pub fn marker_skip_offset(text: &str, range: &Range<usize>, new_text: &str) -> O
         return None;
     }
 
+    if literal_context(text, range.start) {
+        return None;
+    }
     let marker = "**";
     if !text
         .get(range.start..)
         .is_some_and(|suffix| suffix.starts_with(marker))
-        || !has_unclosed_marker_before(text, range.start, marker)
+        || !has_unclosed_marker_before(text, range.start)
     {
         return None;
     }
@@ -236,7 +269,8 @@ pub fn empty_marker_pair_delete_backward_edit(
     let closing_end = range.start + marker.len();
     if text.get(opening_start..range.start) != Some(marker)
         || text.get(range.start..closing_end) != Some(marker)
-        || !marker_count_before(text, opening_start, marker).is_multiple_of(2)
+        || literal_context(text, opening_start)
+        || !marker_count_before(text, opening_start).is_multiple_of(2)
     {
         return None;
     }
@@ -307,9 +341,6 @@ fn code_fence_autocomplete_edit(
     if !line_suffix.is_empty() {
         return None;
     }
-    if has_unclosed_code_fence_before(text, line_start) {
-        return None;
-    }
 
     let (pending_prefix, closing_marker) = match new_text {
         "`" => ("``", "```"),
@@ -348,6 +379,7 @@ fn strong_marker_autocomplete_edit(
         "*" => {
             let marker_start = range.start.checked_sub("*".len())?;
             if !previous_text_is_exact_marker(text, range.start, "*")
+                || literal_context(text, marker_start)
                 || would_close_unclosed_strong_at(text, marker_start)
                 || following_text_starts_with(text, range.start, "*")
             {
@@ -373,7 +405,7 @@ fn strong_marker_autocomplete_edit(
 }
 
 fn would_close_unclosed_strong_at(text: &str, marker_start: usize) -> bool {
-    has_unclosed_marker_before(text, marker_start, "**")
+    has_unclosed_marker_before(text, marker_start)
         && previous_char_is_inline_content(text, marker_start)
 }
 
@@ -402,13 +434,29 @@ fn following_text_starts_with(text: &str, offset: usize, marker: &str) -> bool {
         .is_some_and(|suffix| suffix.starts_with(marker))
 }
 
-fn has_unclosed_marker_before(text: &str, offset: usize, marker: &str) -> bool {
-    marker_count_before(text, offset, marker) % 2 == 1
+fn has_unclosed_marker_before(text: &str, offset: usize) -> bool {
+    marker_count_before(text, offset) % 2 == 1
 }
 
-fn marker_count_before(text: &str, offset: usize, marker: &str) -> usize {
-    text.get(..offset)
-        .map_or(0, |prefix| prefix.match_indices(marker).count())
+fn marker_count_before(text: &str, offset: usize) -> usize {
+    let line = text
+        .get(..offset)
+        .unwrap_or_default()
+        .rsplit('\n')
+        .next()
+        .unwrap_or_default();
+    crate::projection::strong_marker_count(line)
+}
+
+fn literal_context(text: &str, offset: usize) -> bool {
+    if text.get(..offset).is_none() {
+        return true;
+    }
+    let (start, end) = line_bounds_for_offset(text, offset);
+    let line = &text[start..end];
+    has_unclosed_code_fence_before(text, start)
+        || crate::projection::inline_code_at(line, offset - start)
+        || crate::projection::is_escaped_marker(line, offset - start)
 }
 
 fn has_unclosed_code_fence_before(text: &str, offset: usize) -> bool {
