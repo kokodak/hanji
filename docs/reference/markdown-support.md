@@ -66,7 +66,7 @@ The semantic reveal rules are defined in [Live Preview](../design/live-preview.m
 - List indentation and outdentation.
 - Task continuation as unchecked and source-backed task toggling.
 - Table-aware newline, deletion, horizontal movement, and copy behavior.
-- Strong, emphasis, inline-code, and link commands.
+- With no selection, formatting shortcuts insert a pair around the caret. Multiline formatting works on each nonempty line and preserves list markers. Pasting an HTTP(S) URL over a plain single-line selection creates a link in live preview.
 
 Paste and IME updates use literal insertion and do not invoke marker completion.
 

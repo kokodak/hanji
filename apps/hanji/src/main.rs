@@ -952,6 +952,7 @@ impl Hanji {
             return;
         };
         let range = self.snap_table_caret_range(self.selected_range());
+        let text = self.link_paste(&text).unwrap_or(text);
         self.marked_range = None;
         self.apply_text_input(
             TextInput::literal(text).replacing(TextRange::new(range.start, range.end)),

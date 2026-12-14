@@ -26,6 +26,37 @@ pub(super) fn local_link(destination: &str) -> Option<(Option<PathBuf>, String)>
 }
 
 impl Hanji {
+    pub(super) fn link_paste(&self, text: &str) -> Option<String> {
+        let doc = self.session.editor();
+        if doc.source_mode()
+            || self.table_cell_selection.is_some()
+            || !external::is_supported_external_url(text)
+            || text.contains(['\n', '\r', ' ', '\t', '<', '>'])
+            || reqwest::Url::parse(text).ok()?.host().is_none()
+        {
+            return None;
+        }
+        let label = doc.selected_source()?;
+        if label.is_empty() || label.contains(['\n', '\r', '[', ']', '`']) {
+            return None;
+        }
+        let range = doc.selection().range();
+        let projection = doc.projection();
+        let line = projection
+            .lines()
+            .iter()
+            .find(|l| l.range.start <= range.start && range.end <= l.range.end)?;
+        if !line.inlines.iter().any(|i| {
+            matches!(i.kind, hanji_markdown::MarkdownInline::Text)
+                && i.source_range.start <= range.start
+                && range.end <= i.source_range.end
+        }) {
+            return None;
+        }
+        let url = text.replace('(', "%28").replace(')', "%29");
+        Some(format!("[{label}]({url})"))
+    }
+
     pub(super) fn follow_local_link(
         &mut self,
         destination: &str,

@@ -55,7 +55,11 @@ pub fn insert_link(document: &mut Document) -> Result<bool, MarkdownCommandError
     }
 
     if range.is_empty() {
-        return Ok(false);
+        document.apply(
+            Transaction::replace(range, "[](https://)")
+                .with_selection_after(Selection::caret(range.start + 1)),
+        )?;
+        return Ok(true);
     }
 
     let Some((replacement, selection_after)) = link_replacement(document.text(), range) else {
@@ -76,7 +80,28 @@ fn toggle_delimited(
     let range = single_selection_range(document)?;
 
     if range.is_empty() {
-        return Ok(false);
+        let pos = range.start;
+        let before = &document.text()[..pos];
+        let after = &document.text()[pos..];
+        if before.ends_with(marker) && after.starts_with(marker) {
+            document.apply(
+                Transaction::replace(TextRange::new(pos - marker.len(), pos + marker.len()), "")
+                    .with_selection_after(Selection::caret(pos - marker.len())),
+            )?;
+        } else if after.starts_with(marker)
+            && before.rsplit('\n').next().unwrap_or("").contains(marker)
+        {
+            document.set_selection(Selection::caret(pos + marker.len()))?;
+        } else {
+            document.apply(
+                Transaction::replace(range, marker.repeat(2))
+                    .with_selection_after(Selection::caret(pos + marker.len())),
+            )?;
+        }
+        return Ok(true);
+    }
+    if document.text()[range.start..range.end].contains('\n') {
+        return format_lines(document, range, marker);
     }
 
     if let Some((outer, inner, current)) = delimited_range(document, range, marker) {
@@ -112,6 +137,72 @@ fn toggle_delimited(
     Ok(true)
 }
 
+fn format_lines(
+    document: &mut Document,
+    selection: TextRange,
+    marker: &str,
+) -> Result<bool, MarkdownCommandError> {
+    use crate::MarkdownLine;
+    let projection = project_document(document);
+    let mut targets = Vec::new();
+    for line in projection.lines() {
+        if line.range.end <= selection.start
+            || line.range.start >= selection.end
+            || matches!(
+                line.kind,
+                MarkdownLine::CodeBlock { .. }
+                    | MarkdownLine::HorizontalRule
+                    | MarkdownLine::Table { .. }
+            )
+        {
+            continue;
+        }
+        let start = selection
+            .start
+            .max(line.marker_range.map_or(line.range.start, |m| m.end));
+        let end = selection.end.min(line.range.end);
+        let Some(text) = document.text().get(start..end) else {
+            continue;
+        };
+        if text.trim().is_empty() {
+            continue;
+        }
+        let range = TextRange::new(
+            start + text.len() - text.trim_start().len(),
+            start + text.trim_end().len(),
+        );
+        let text = &document.text()[range.start..range.end];
+        let inner = text
+            .strip_prefix(marker)
+            .and_then(|s| s.strip_suffix(marker));
+        targets.push((range, inner));
+    }
+    if targets.is_empty() {
+        return Ok(false);
+    }
+    let remove = targets.iter().all(|(_, inner)| inner.is_some());
+    let mut end = selection.end;
+    let mut edits = Vec::new();
+    for (range, inner) in targets {
+        let replacement = if remove {
+            inner.unwrap().to_owned()
+        } else if inner.is_some() {
+            continue;
+        } else {
+            wrapped_selection_replacement(document.text(), range, marker)
+                .unwrap()
+                .0
+        };
+        end = end - range.len() + replacement.len();
+        edits.push(TextEdit::replace(range, replacement));
+    }
+    document.apply(Transaction::new(
+        edits,
+        Some(Selection::single(TextRange::new(selection.start, end))),
+    ))?;
+    Ok(true)
+}
+
 fn wrapped_selection_replacement(
     text: &str,
     range: TextRange,
@@ -126,6 +217,12 @@ fn wrapped_selection_replacement(
         flatten_inner_markers(selected, marker)
     } else {
         selected.to_string()
+    };
+    let marker = if marker == "`" && content.contains('`') {
+        let longest = content.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+        "`".repeat(longest + 1)
+    } else {
+        marker.to_owned()
     };
     let replacement = format!("{marker}{content}{marker}");
     let selection_start = range.start + marker.len();
@@ -301,6 +398,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn multiline_formatting_preserves_lists_and_line_endings() {
+        let source = "- one\r\n- two\r\n\r\n> three";
+        let mut d = Document::new(source);
+        d.set_selection(Selection::single(TextRange::new(0, d.len())))
+            .unwrap();
+        toggle_strong(&mut d).unwrap();
+        assert_eq!(d.text(), "- **one**\r\n- **two**\r\n\r\n> **three**");
+        toggle_strong(&mut d).unwrap();
+        assert_eq!(d.text(), source);
+    }
+
+    #[test]
     fn toggling_emphasis_and_strong_commutes_and_preserves_selection() {
         for first in [
             MarkdownCommand::ToggleStrong,
@@ -426,12 +535,13 @@ mod tests {
     }
 
     #[test]
-    fn toggle_strong_noops_without_selection() {
+    fn toggle_strong_starts_and_cancels_an_empty_span() {
         let mut document = Document::new("Hanji");
-
-        assert!(!toggle_strong(&mut document).unwrap());
+        assert!(toggle_strong(&mut document).unwrap());
+        assert_eq!(document.text(), "****Hanji");
+        assert_eq!(document.selection().primary(), TextRange::caret(2));
+        toggle_strong(&mut document).unwrap();
         assert_eq!(document.text(), "Hanji");
-        assert_eq!(document.selection().primary(), TextRange::caret(0));
     }
 
     #[test]
@@ -592,12 +702,13 @@ mod tests {
     }
 
     #[test]
-    fn toggle_code_noops_without_selection() {
+    fn toggle_code_starts_and_cancels_an_empty_span() {
         let mut document = Document::new("Hanji");
-
-        assert!(!toggle_code(&mut document).unwrap());
+        assert!(toggle_code(&mut document).unwrap());
+        assert_eq!(document.text(), "``Hanji");
+        assert_eq!(document.selection().primary(), TextRange::caret(1));
+        toggle_code(&mut document).unwrap();
         assert_eq!(document.text(), "Hanji");
-        assert_eq!(document.selection().primary(), TextRange::caret(0));
     }
 
     #[test]
@@ -665,13 +776,13 @@ mod tests {
     }
 
     #[test]
-    fn insert_link_noops_without_selection_or_for_multiline_selection() {
+    fn insert_link_starts_a_label_but_rejects_multiline_selection() {
         let mut document = Document::new("Read Hanji");
         document.set_selection(Selection::caret(5)).unwrap();
 
-        assert!(!insert_link(&mut document).unwrap());
-        assert_eq!(document.text(), "Read Hanji");
-        assert_eq!(document.selection().primary(), TextRange::caret(5));
+        assert!(insert_link(&mut document).unwrap());
+        assert_eq!(document.text(), "Read [](https://)Hanji");
+        assert_eq!(document.selection().primary(), TextRange::caret(6));
 
         let mut multiline = Document::new("Read\nHanji");
         multiline

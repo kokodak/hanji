@@ -480,3 +480,22 @@ fn korean_composition_in_an_unfinished_image_label_can_be_undone(cx: &mut TestAp
         assert_eq!(view.session.editor().source(), "![")
     });
 }
+
+#[gpui::test]
+fn paste_url_over_plain_text_preserves_label_and_undo(cx: &mut TestAppContext) {
+    let (view, cx) = editor_window(cx, "Read this");
+    cx.update(|_, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string("https://example.org/a".into()))
+    });
+    cx.simulate_keystrokes("cmd-a cmd-v");
+    view.update(cx, |v, _| {
+        assert_eq!(
+            v.session.editor().source(),
+            "[Read this](https://example.org/a)"
+        )
+    });
+    cx.simulate_keystrokes("cmd-z cmd-shift-m cmd-a cmd-v");
+    view.update(cx, |v, _| {
+        assert_eq!(v.session.editor().source(), "https://example.org/a")
+    });
+}
