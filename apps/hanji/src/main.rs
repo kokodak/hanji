@@ -5,6 +5,8 @@ mod field;
 mod file_browser;
 mod finder;
 mod images;
+#[cfg(test)]
+mod integration_tests;
 mod navigation;
 mod renderer;
 mod session;
