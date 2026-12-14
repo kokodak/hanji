@@ -13,6 +13,15 @@ use crate::{
     Command, Error, TextInput, TextInputMode, TextPosition, TextRange, TextSelection, Update,
 };
 
+/// A navigable ATX heading in source order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Heading {
+    pub level: u8,
+    pub title: String,
+    pub anchor: String,
+    pub offset: usize,
+}
+
 /// The standard, platform-independent Hanji editor.
 #[derive(Debug)]
 pub struct Editor {
@@ -253,6 +262,42 @@ impl Editor {
 
         self.sync_selection_from_document();
         Ok(self.update_since(before))
+    }
+
+    pub fn outline(&self) -> Vec<Heading> {
+        use std::collections::HashSet;
+        let mut anchors = HashSet::new();
+        project_document(&self.document)
+            .lines()
+            .iter()
+            .filter_map(|line| {
+                let MarkdownLine::Heading { level } = line.kind else {
+                    return None;
+                };
+                let title = line.visible_text().trim().to_owned();
+                if title.is_empty() {
+                    return None;
+                }
+                let base: String = title
+                    .to_lowercase()
+                    .chars()
+                    .filter(|c| c.is_alphanumeric() || c.is_whitespace() || matches!(c, '-' | '_'))
+                    .map(|c| if c.is_whitespace() { '-' } else { c })
+                    .collect();
+                let mut anchor = base.clone();
+                let mut i = 0;
+                while !anchors.insert(anchor.clone()) {
+                    i += 1;
+                    anchor = format!("{base}-{i}");
+                }
+                Some(Heading {
+                    level,
+                    title,
+                    anchor,
+                    offset: line.range.start,
+                })
+            })
+            .collect()
     }
 
     pub fn source_mode(&self) -> bool {
@@ -574,6 +619,19 @@ struct State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outline_ignores_code_and_disambiguates_repeated_headings_in_both_modes() {
+        let mut e = Editor::new("# **First** page!\n```\n# hidden\n```\n## First page!");
+        let headings = e.outline();
+        assert_eq!(headings.len(), 2);
+        assert_eq!(headings[0].anchor, "first-page");
+        assert_eq!(headings[1].anchor, "first-page-1");
+        assert_eq!(headings[1].level, 2);
+        assert_eq!(headings[1].offset, e.source().find("##").unwrap());
+        e.set_source_mode(true);
+        assert_eq!(e.outline(), headings);
+    }
 
     #[test]
     fn find_and_replace_uses_literal_grapheme_safe_source_matches() {

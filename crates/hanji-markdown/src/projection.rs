@@ -2807,7 +2807,20 @@ fn find_link_label_end(source: &str, search_start: usize, end: usize) -> Option<
 }
 
 fn find_link_destination_end(source: &str, search_start: usize, end: usize) -> Option<usize> {
-    find_unescaped_byte(source, b')', search_start, end)
+    let mut depth = 0;
+    for i in search_start..end {
+        match source.as_bytes()[i] {
+            b'(' if !is_escaped(source, i) => depth += 1,
+            b')' if !is_escaped(source, i) => {
+                if depth == 0 {
+                    return Some(i);
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 fn strikethrough_pairs(
@@ -5426,6 +5439,12 @@ mod tests {
                 .iter()
                 .all(|inline| !matches!(inline.kind, MarkdownInline::Code { .. }))
         );
+    }
+
+    #[test]
+    fn balanced_parentheses_are_part_of_the_destination() {
+        let doc = Document::new("[wiki](https://example.com/wiki/Foo_(bar))");
+        assert_eq!(project_document(&doc).lines()[0].visible_text(), "wiki");
     }
 
     #[test]

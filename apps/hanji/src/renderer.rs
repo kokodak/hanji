@@ -1668,7 +1668,10 @@ fn link_destination_from_markdown_link(source: &str) -> Option<&str> {
         .strip_prefix('[')?
         .strip_suffix(')')
         .and_then(|_| source.get(separator + 2..source.len() - 1))
-        .filter(|destination| is_supported_link_destination(destination))
+        .filter(|destination| {
+            is_supported_link_destination(destination)
+                || crate::navigation::local_link(destination).is_some()
+        })
 }
 
 fn is_supported_link_destination(destination: &str) -> bool {

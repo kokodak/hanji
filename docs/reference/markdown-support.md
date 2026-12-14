@@ -40,6 +40,7 @@ Pending headings, incomplete tasks, unclosed fences, mismatched fence characters
 - A caret or selection inside recognized syntax reveals its source markers.
 - Hover does not reveal markers.
 - Links reveal their complete source when active.
+- Relative `.md` links open against the saved document directory. A `#heading` fragment navigates within the current or linked document. Heading anchors are lowercase with punctuation removed, whitespace replaced by hyphens, and repeated anchors suffixed `-1`, `-2`, and so on.
 - Clicking supported HTTP or HTTPS link previews opens the system browser.
 - Raw URLs are styled and clickable without changing source.
 - Code fences reveal together when the caret or selection is inside the block.

@@ -4,6 +4,7 @@ mod external;
 mod field;
 mod file_browser;
 mod finder;
+mod navigation;
 mod renderer;
 mod session;
 mod snapshot;
@@ -359,6 +360,7 @@ fn configure_app_actions(cx: &mut App) {
         KeyBinding::new("shift-enter", FindPrevious, None),
         KeyBinding::new("escape", CloseSearch, None),
         KeyBinding::new("cmd-shift-m", ToggleSource, None),
+        KeyBinding::new("cmd-shift-o", ToggleOutline, None),
         KeyBinding::new("cmd-shift-e", ToggleFileBrowser, None),
         KeyBinding::new("cmd-a", SelectAll, None),
         KeyBinding::new("cmd-c", Copy, None),
@@ -432,6 +434,7 @@ actions!(
         ReplaceOne,
         ReplaceAll,
         ToggleSource,
+        ToggleOutline,
         ToggleFileBrowser,
         OpenFolder,
         SelectAll,
@@ -465,6 +468,7 @@ struct Hanji {
     last_link_hitboxes: Vec<LinkHitbox>,
     editor_scroll: ScrollHandle,
     file_browser_scroll: ScrollHandle,
+    outline_visible: bool,
     file_browser_visible: bool,
     file_browser_width: f32,
     file_browser_animation_generation: u64,
@@ -505,6 +509,7 @@ impl Hanji {
             last_link_hitboxes: Vec::new(),
             editor_scroll: ScrollHandle::new(),
             file_browser_scroll: ScrollHandle::new(),
+            outline_visible: false,
             file_browser_visible: false,
             file_browser_width: 0.0,
             file_browser_animation_generation: 0,
@@ -804,7 +809,8 @@ impl Hanji {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.file_browser_visible = !self.file_browser_visible;
+        self.file_browser_visible = !self.file_browser_visible || self.outline_visible;
+        self.outline_visible = false;
         if self.file_browser_visible && self.file_browser_files.is_empty() {
             self.refresh_file_browser_files();
         }
@@ -1259,9 +1265,10 @@ impl Hanji {
         .detach();
     }
 
-    fn open_file_from_browser(
+    fn open_local_document(
         &mut self,
         path: PathBuf,
+        fragment: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1301,7 +1308,12 @@ impl Hanji {
             let opened_session = DocumentSession::open(path);
             editor
                 .update_in(cx, |editor, window, cx| match opened_session {
-                    Ok(session) => editor.replace_session(session, window, cx),
+                    Ok(session) => {
+                        editor.replace_session(session, window, cx);
+                        if let Some(fragment) = fragment {
+                            editor.jump_to_fragment(&fragment, window, cx);
+                        }
+                    }
                     Err(error) => {
                         editor.status_message = Some(format!("Open failed: {error}"));
                         cx.notify();
@@ -1314,6 +1326,7 @@ impl Hanji {
 
     fn set_file_browser_root(&mut self, root: PathBuf) {
         self.file_browser_visible = true;
+        self.outline_visible = false;
         self.file_browser_root = Some(root);
         self.file_browser_scroll.set_offset(point(px(0.0), px(0.0)));
         self.refresh_file_browser_files();
@@ -1391,7 +1404,7 @@ impl Hanji {
         }
         if !event.modifiers.shift
             && let Some(link) = self.link_at_position(event.position)
-            && self.open_link(link, cx)
+            && self.open_link(link, window, cx)
         {
             return;
         }
@@ -2059,11 +2072,9 @@ impl Hanji {
         }
     }
 
-    fn open_link(&mut self, link: LinkHitbox, cx: &mut Context<Self>) -> bool {
+    fn open_link(&mut self, link: LinkHitbox, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(command) = external_url_command(&link.url) else {
-            self.status_message = Some("Only http and https links can be opened.".to_string());
-            cx.notify();
-            return false;
+            return self.follow_local_link(&link.url, window, cx);
         };
 
         match command.status() {
@@ -2451,6 +2462,7 @@ impl Hanji {
                             .child(self.render_file_browser_button("Open File", OpenDocument, cx))
                             .child(self.render_file_browser_button("Open Folder", OpenFolder, cx)),
                     )
+                    .child(self.render_file_browser_button("Outline", ToggleOutline, cx))
                     .child(files),
             )
     }
@@ -2504,7 +2516,7 @@ impl Hanji {
                 row.bg(rgb(0xecfdf5)).text_color(rgb(0x111111))
             })
             .on_click(cx.listener(move |editor, _, window, cx| {
-                editor.open_file_from_browser(path.clone(), window, cx);
+                editor.open_local_document(path.clone(), None, window, cx);
             }))
             .child(label)
     }
@@ -2710,7 +2722,11 @@ impl Render for Hanji {
         let mut body = div().flex().flex_1().min_h(px(0.0)).w_full();
 
         if self.file_browser_visible || self.file_browser_width > FILE_BROWSER_ANIMATION_EPSILON {
-            body = body.child(self.render_file_browser(cx));
+            if self.outline_visible {
+                body = body.child(self.render_outline(cx));
+            } else {
+                body = body.child(self.render_file_browser(cx));
+            }
         }
 
         if self.welcome_visible {
@@ -2789,6 +2805,7 @@ impl Render for Hanji {
             .on_action(cx.listener(Self::close_search))
             .on_action(cx.listener(Self::replace_one))
             .on_action(cx.listener(Self::replace_all))
+            .on_action(cx.listener(Self::toggle_outline))
             .on_action(cx.listener(Self::toggle_source))
             .on_action(cx.listener(Self::toggle_file_browser))
             .on_action(cx.listener(Self::open_folder))

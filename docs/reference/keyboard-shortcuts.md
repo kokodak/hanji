@@ -57,5 +57,6 @@ Search is literal and case-sensitive. Matches wrap at both ends and include hidd
 
 | Action | Shortcut |
 | --- | --- |
+| Toggle heading outline | ⌘ Shift O |
 | Toggle Markdown source | ⌘ Shift M |
 | Toggle file browser | ⌘ Shift E |

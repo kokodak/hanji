@@ -11,7 +11,7 @@ mod selection;
 mod update;
 
 pub use command::Command;
-pub use editor::Editor;
+pub use editor::{Editor, Heading};
 pub use error::Error;
 pub use hanji_core::{TextPosition, TextRange};
 pub use input::{TextInput, TextInputMode};

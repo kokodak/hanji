@@ -12,3 +12,4 @@ hanji-editor.workspace = true
 hanji-markdown.workspace = true
 hanji-storage.workspace = true
 libc.workspace = true
+percent-encoding = "2.3"
