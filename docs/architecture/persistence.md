@@ -54,4 +54,10 @@ Pasting raster image data or dropping raster files creates new files in `assets/
 - Source editing and history belong to `hanji-editor` and lower layers.
 - Browser persistence is a future platform adapter and must not be added to `hanji-storage`.
 
-Hanji currently reads and writes the whole file. Continuous file watching, autosave and recovery journals are not implemented and should be designed explicitly before being added.
+Hanji reads and writes the whole file.
+
+## Recovery
+
+The desktop app checkpoints unsaved drafts in a private Hanji application support directory. Each window holds a lock. The journal records the original path, saved baseline and current source so restoring retains conflict detection. A checkpoint replaces its predecessor atomically. Saving, undoing to the baseline or explicitly discarding a document clears its checkpoint. The latest edits since the previous checkpoint can be lost on abrupt exit.
+
+A new window offers the latest abandoned draft. Recovery requires an explicit choice and never writes to the document on its own.

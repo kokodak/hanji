@@ -61,7 +61,10 @@ impl Hanji {
                             Self::finish_close(quit, window, cx);
                         }
                     }
-                    Ok(2) => Self::finish_close(quit, window, cx),
+                    Ok(2) => {
+                        editor.clear_recovery();
+                        Self::finish_close(quit, window, cx)
+                    }
                     _ => {}
                 }
             });

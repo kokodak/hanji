@@ -2,6 +2,8 @@
 //!
 //! Storage delegates editing behavior to `hanji-editor`; it does not define editor policy.
 
+mod recovery;
+pub use recovery::Recovery;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -288,6 +290,30 @@ mod tests {
 
         assert_eq!(error.kind(), io::ErrorKind::IsADirectory);
         assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn recovery_skips_live_windows_and_preserves_the_conflict_baseline() {
+        use std::sync::Arc;
+        let dir = TestDirectory::new("drafts");
+        let path = dir.path().join("a note.md");
+        fs::write(&path, "on disk").unwrap();
+        let mut s = DocumentSession::open(&path).unwrap();
+        s.replace_text(TextInput::literal("draft\n")).unwrap();
+        let journal = Arc::new(Recovery::create(dir.path()).unwrap());
+        journal.checkpoint(&s).unwrap()().unwrap();
+        assert!(Recovery::latest(dir.path()).unwrap().is_none());
+        drop(journal);
+        fs::write(&path, "external").unwrap();
+        let (journal, mut recovered) = Recovery::latest(dir.path()).unwrap().unwrap();
+        assert_eq!(recovered.editor().source(), "draft\non disk");
+        assert!(recovered.save().is_err());
+        let journal = Arc::new(journal);
+        let pending = journal.checkpoint(&recovered).unwrap();
+        journal.clear().unwrap();
+        pending().unwrap();
+        drop(journal);
+        assert!(Recovery::latest(dir.path()).unwrap().is_none());
     }
 
     #[test]

@@ -9,6 +9,7 @@ mod images;
 mod integration_tests;
 mod menus;
 mod navigation;
+mod persistence;
 mod renderer;
 mod session;
 mod snapshot;
@@ -284,6 +285,7 @@ fn open_editor_window(session: DocumentSession, cx: &mut App) -> Result<(), Stri
                 let mut editor = Hanji::new(session, cx);
                 editor.update_window_title(window);
                 editor.start_caret_blink(window, cx);
+                editor.start_persistence(window, cx);
                 let view = cx.weak_entity();
                 window.on_window_should_close(cx, move |window, cx| {
                     view.update(cx, |editor, cx| {
@@ -476,6 +478,7 @@ struct Hanji {
     session: DocumentSession,
     search: Option<finder::Search>,
     closing: bool,
+    persistence: persistence::Persistence,
     marked_range: Option<Range<usize>>,
     last_images: Vec<images::Hitbox>,
     image_resize: Option<images::Resize>,
@@ -521,6 +524,7 @@ impl Hanji {
             session,
             search: None,
             closing: false,
+            persistence: Default::default(),
             marked_range: None,
             last_images: Vec::new(),
             image_resize: None,
@@ -1105,6 +1109,7 @@ impl Hanji {
         match self.session.save() {
             Ok(()) => {
                 self.status_message = Some("Saved.".to_string());
+                self.clear_recovery();
                 self.last_edited_at = SystemTime::now();
                 self.update_window_title(window);
             }
@@ -1196,6 +1201,7 @@ impl Hanji {
                         Ok(()) => {
                             editor.welcome_visible = false;
                             editor.status_message = Some("Saved.".to_string());
+                            editor.clear_recovery();
                             editor.last_edited_at = SystemTime::now();
                             editor.update_file_browser_root_for_session();
                             editor.update_window_title(window);
@@ -1966,6 +1972,7 @@ impl Hanji {
         cx: &mut Context<Self>,
     ) {
         self.search = None;
+        self.clear_recovery();
         self.session = session;
         self.remote_images = Default::default();
         self.welcome_visible = false;
@@ -2258,6 +2265,9 @@ impl Hanji {
     }
 
     fn document_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.session.is_dirty() {
+            self.clear_recovery();
+        }
         self.clear_image_layout();
         self.welcome_visible = false;
         self.status_message = None;
