@@ -215,3 +215,59 @@ fn clicking_load_previews_an_extensionless_github_avatar_without_editing(cx: &mu
         assert!(!view.session.is_dirty());
     });
 }
+
+#[gpui::test]
+fn typing_an_image_opener_repeatedly_keeps_the_editor_responsive(cx: &mut TestAppContext) {
+    let (view, cx) = editor_window(cx, "");
+    cx.simulate_keystrokes("cmd-n");
+    for _ in 0..3 {
+        cx.simulate_input("![");
+        view.update(cx, |view, _| {
+            assert_eq!(view.session.editor().source(), "![");
+            assert!(view.last_images.is_empty());
+        });
+        cx.simulate_keystrokes("backspace backspace");
+    }
+    cx.simulate_input("![photo](image.png)");
+    view.update(cx, |view, _| {
+        assert_eq!(view.session.editor().source(), "![photo](image.png)");
+    });
+}
+
+#[gpui::test]
+fn typing_an_image_opener_before_unicode_text_preserves_the_label(cx: &mut TestAppContext) {
+    let (view, cx) = editor_window(cx, "📷");
+    cx.simulate_input("![");
+    cx.simulate_keystrokes("cmd-right");
+    cx.simulate_input("](https://example.org/photo)");
+    view.update(cx, |view, _| {
+        assert_eq!(
+            view.session.editor().source(),
+            "![📷](https://example.org/photo)"
+        );
+        assert!(view.last_images[0].request.is_some());
+    });
+}
+
+#[gpui::test]
+fn korean_composition_in_an_unfinished_image_label_can_be_undone(cx: &mut TestAppContext) {
+    let (view, cx) = editor_window(cx, "![");
+    cx.simulate_keystrokes("cmd-right");
+    for syllable in ["ㅎ", "하", "한"] {
+        view.update_in(cx, |view, window, cx| {
+            view.replace_and_mark_text_in_range(None, syllable, Some(1..1), window, cx);
+        });
+        cx.run_until_parked();
+        view.update(cx, |view, _| {
+            assert_eq!(view.session.editor().source(), format!("![{syllable}"));
+            assert!(view.last_images.is_empty());
+        });
+    }
+    view.update_in(cx, |view, window, cx| {
+        view.replace_text_in_range(None, "한", window, cx);
+    });
+    cx.simulate_keystrokes("cmd-z");
+    view.update(cx, |view, _| {
+        assert_eq!(view.session.editor().source(), "![")
+    });
+}

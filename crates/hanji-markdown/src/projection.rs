@@ -2833,12 +2833,12 @@ fn find_link_label_end(source: &str, search_start: usize, end: usize) -> Option<
     let mut cursor = search_start;
 
     while cursor + 1 < end {
-        if !is_escaped(source, cursor) {
-            match bytes[cursor] {
-                b'[' => return None,
-                b']' => return (bytes[cursor + 1] == b'(').then_some(cursor),
-                _ => {}
+        match bytes[cursor] {
+            b'[' if !is_escaped(source, cursor) => return None,
+            b']' if !is_escaped(source, cursor) => {
+                return (bytes[cursor + 1] == b'(').then_some(cursor);
             }
+            _ => {}
         }
 
         cursor += 1;
@@ -3431,10 +3431,10 @@ fn find_unescaped_byte(source: &str, target: u8, search_start: usize, end: usize
 }
 
 fn is_escaped(source: &str, index: usize) -> bool {
-    source[..index]
-        .bytes()
+    source.as_bytes()[..index]
+        .iter()
         .rev()
-        .take_while(|byte| *byte == b'\\')
+        .take_while(|&&byte| byte == b'\\')
         .count()
         % 2
         == 1
@@ -5509,6 +5509,37 @@ mod tests {
                 source
             );
             assert_eq!(line.visible_to_source_caret_offset(2), 2);
+        }
+    }
+
+    #[test]
+    fn image_and_link_labels_project_safely_at_every_character_boundary() {
+        for prefix in ["![", "["] {
+            for label in ["é", "€", "📷", r"café\] photo", "e\u{301}"] {
+                let source = format!("{prefix}{label}](photo.png)");
+                for (end, _) in source.char_indices() {
+                    let partial = &source[..end];
+                    let document = Document::new(partial);
+                    let projection = project_document(&document);
+                    let line = &projection.lines()[0];
+                    assert_eq!(
+                        line.visible_text_revealing_source_in(Some(TextRange::new(0, end))),
+                        partial
+                    );
+                    assert!(line.inlines.iter().all(|span| !matches!(
+                        span.kind,
+                        MarkdownInline::Image { .. } | MarkdownInline::Link { .. }
+                    )));
+                }
+                let document = Document::new(&source);
+                let projection = project_document(&document);
+                let span = &projection.lines()[0].inlines[0];
+                assert_eq!(span.content, label);
+                assert_eq!(
+                    matches!(span.kind, MarkdownInline::Image { .. }),
+                    prefix == "!["
+                );
+            }
         }
     }
 
