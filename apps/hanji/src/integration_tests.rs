@@ -499,3 +499,48 @@ fn paste_url_over_plain_text_preserves_label_and_undo(cx: &mut TestAppContext) {
         assert_eq!(v.session.editor().source(), "https://example.org/a")
     });
 }
+
+#[gpui::test]
+fn table_tab_and_menu_edits_keep_a_single_undo_boundary(cx: &mut TestAppContext) {
+    let s = "| A | B |\n| --- | --- |\n| x | y |";
+    let (view, cx) = editor_window(cx, s);
+    cx.simulate_keystrokes("tab");
+    view.update(cx, |v, _| {
+        assert_eq!(v.session.editor().selection().head(), s.find('B').unwrap())
+    });
+    cx.simulate_keystrokes("shift-tab tab tab tab tab");
+    view.update(cx, |v, _| {
+        assert_eq!(v.session.editor().source(), format!("{s}\n|  |  |"))
+    });
+    cx.simulate_keystrokes("cmd-z");
+    cx.dispatch_action(TableAddColumn);
+    view.update(cx, |v, _| {
+        assert!(v.session.editor().source().contains("| A | B |  |"))
+    });
+    cx.simulate_keystrokes("cmd-z");
+    view.update(cx, |v, _| assert_eq!(v.session.editor().source(), s));
+}
+
+#[gpui::test]
+fn rectangular_cut_clears_selected_cells_without_removing_structure(cx: &mut TestAppContext) {
+    let source = "| A | B |\n| --- | --- |\n| x | y |";
+    let (view, cx) = editor_window(cx, source);
+    view.update(cx, |v, _| {
+        v.table_cell_selection = Some(TableCellSelection {
+            table_range: TextRange::new(0, source.len()),
+            row_start: 0,
+            row_end: source.find("| x").unwrap(),
+            column_start: 0,
+            column_end: 0,
+        })
+    });
+    cx.simulate_keystrokes("cmd-x");
+    view.update(cx, |v, _| {
+        assert_eq!(
+            v.session.editor().source(),
+            "|  | B |\n| --- | --- |\n|  | y |"
+        )
+    });
+    cx.simulate_keystrokes("cmd-z");
+    view.update(cx, |v, _| assert_eq!(v.session.editor().source(), source));
+}

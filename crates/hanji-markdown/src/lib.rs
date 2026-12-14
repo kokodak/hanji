@@ -8,6 +8,8 @@ mod editing;
 mod line;
 mod projection;
 mod table;
+mod table_edit;
+pub use table_edit::{TableAction, TableChange, table_edit};
 
 pub use command::{
     MarkdownCommand, MarkdownCommandError, execute_markdown_command, insert_link, toggle_code,

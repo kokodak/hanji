@@ -73,6 +73,12 @@ fn is_delimiter_cell(source: &str) -> bool {
 }
 
 fn unescaped_pipe_ranges(source: &str) -> Vec<Range<usize>> {
+    if !source.contains('|') {
+        return Vec::new();
+    }
+    let mut protected = crate::projection::protected_table_ranges(source)
+        .into_iter()
+        .peekable();
     let mut separators = Vec::new();
     let mut preceding_backslashes = 0;
 
@@ -83,7 +89,12 @@ fn unescaped_pipe_ranges(source: &str) -> Vec<Range<usize>> {
         }
 
         if byte == b'|' && preceding_backslashes % 2 == 0 {
-            separators.push(index..index + 1);
+            while protected.peek().is_some_and(|r| r.end <= index) {
+                protected.next();
+            }
+            if !protected.peek().is_some_and(|r| r.contains(&index)) {
+                separators.push(index..index + 1);
+            }
         }
         preceding_backslashes = 0;
     }

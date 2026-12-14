@@ -13,6 +13,8 @@ mod renderer;
 mod session;
 mod snapshot;
 mod syntax;
+mod tables;
+use hanji_markdown::TableAction;
 mod time_label;
 
 use std::{
@@ -435,6 +437,18 @@ actions!(
         ReplaceAll,
         ToggleSource,
         ToggleOutline,
+        InsertTable,
+        TableAddRow,
+        TableRemoveRow,
+        TableMoveRowUp,
+        TableMoveRowDown,
+        TableAddColumn,
+        TableRemoveColumn,
+        TableMoveColumnLeft,
+        TableMoveColumnRight,
+        TableAlignLeft,
+        TableAlignCenter,
+        TableAlignRight,
         ToggleFileBrowser,
         OpenFolder,
         SelectAll,
@@ -544,7 +558,7 @@ impl Hanji {
     }
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
-        if self.select_adjacent_image(-1, cx) {
+        if self.clear_cells(window, cx) || self.select_adjacent_image(-1, cx) {
             return;
         }
         self.apply_editor_command(
@@ -584,7 +598,7 @@ impl Hanji {
     }
 
     fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
-        if self.select_adjacent_image(1, cx) {
+        if self.clear_cells(window, cx) || self.select_adjacent_image(1, cx) {
             return;
         }
         self.apply_editor_command(
@@ -925,6 +939,7 @@ impl Hanji {
             && let Some(text) = selected_table_cell_source(self.session.editor(), selection)
         {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
+            self.clear_cells(window, cx);
             return;
         }
 
@@ -952,6 +967,11 @@ impl Hanji {
             return;
         };
         let range = self.snap_table_caret_range(self.selected_range());
+        if (text.contains('\t') || self.table_cell_selection.is_some())
+            && self.edit_table(TableAction::Paste(&text), window, cx)
+        {
+            return;
+        }
         let text = self.link_paste(&text).unwrap_or(text);
         self.marked_range = None;
         self.apply_text_input(
@@ -963,7 +983,7 @@ impl Hanji {
     }
 
     fn indent_list(&mut self, _: &IndentList, window: &mut Window, cx: &mut Context<Self>) {
-        if self.search_tab(window, cx) {
+        if self.search_tab(window, cx) || self.edit_table(TableAction::Next, window, cx) {
             return;
         }
         self.apply_editor_command(
@@ -975,7 +995,7 @@ impl Hanji {
     }
 
     fn outdent_list(&mut self, _: &OutdentList, window: &mut Window, cx: &mut Context<Self>) {
-        if self.search_tab(window, cx) {
+        if self.search_tab(window, cx) || self.edit_table(TableAction::Previous, window, cx) {
             return;
         }
         self.apply_editor_command(
@@ -2899,6 +2919,40 @@ impl Render for Hanji {
             .on_action(cx.listener(Self::replace_one))
             .on_action(cx.listener(Self::replace_all))
             .on_action(cx.listener(Self::toggle_outline))
+            .on_action(cx.listener(Self::insert_table))
+            .on_action(cx.listener(|view, _: &TableAddRow, window, cx| {
+                view.edit_table(TableAction::AddRow, window, cx);
+            }))
+            .on_action(cx.listener(|view, _: &TableRemoveRow, window, cx| {
+                view.edit_table(TableAction::RemoveRow, window, cx);
+            }))
+            .on_action(cx.listener(|view, _: &TableMoveRowUp, window, cx| {
+                view.edit_table(TableAction::MoveRowUp, window, cx);
+            }))
+            .on_action(cx.listener(|view, _: &TableMoveRowDown, window, cx| {
+                view.edit_table(TableAction::MoveRowDown, window, cx);
+            }))
+            .on_action(cx.listener(|view, _: &TableAddColumn, window, cx| {
+                view.edit_table(TableAction::AddColumn, window, cx);
+            }))
+            .on_action(cx.listener(|view, _: &TableRemoveColumn, window, cx| {
+                view.edit_table(TableAction::RemoveColumn, window, cx);
+            }))
+            .on_action(cx.listener(|view, _: &TableMoveColumnLeft, window, cx| {
+                view.edit_table(TableAction::MoveColumnLeft, window, cx);
+            }))
+            .on_action(cx.listener(|view, _: &TableMoveColumnRight, window, cx| {
+                view.edit_table(TableAction::MoveColumnRight, window, cx);
+            }))
+            .on_action(cx.listener(|view, _: &TableAlignLeft, window, cx| {
+                view.edit_table(TableAction::AlignLeft, window, cx);
+            }))
+            .on_action(cx.listener(|view, _: &TableAlignCenter, window, cx| {
+                view.edit_table(TableAction::AlignCenter, window, cx);
+            }))
+            .on_action(cx.listener(|view, _: &TableAlignRight, window, cx| {
+                view.edit_table(TableAction::AlignRight, window, cx);
+            }))
             .on_action(cx.listener(Self::toggle_source))
             .on_action(cx.listener(Self::toggle_file_browser))
             .on_action(cx.listener(Self::open_folder))

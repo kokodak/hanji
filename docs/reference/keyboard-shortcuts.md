@@ -54,6 +54,10 @@ Search is literal and case-sensitive. Matches wrap at both ends and include hidd
 | Indent list item or fenced code | Tab |
 | Outdent list item or fenced code | Shift Tab |
 
+## Tables
+
+Use the Table menu to insert a two-column table, add or delete rows and columns, move body rows or columns, and align a column. Tab moves to the next cell and adds a body row at the end. Shift Tab moves back. Enter inserts a cell break. Cut and Delete clear rectangular selections. Paste tab-separated spreadsheet cells to expand a table.
+
 ## View
 
 | Action | Shortcut |

@@ -1284,7 +1284,9 @@ pub fn project_document(document: &Document) -> MarkdownProjection<'_> {
         }
         if line_index + 1 < document.line_count()
             && let Some(header_row) = parse_table_row(source)
-            && header_row.cells.len() >= 2
+            && (header_row.cells.len() >= 2
+                || (header_row.leading_separator.is_some()
+                    && header_row.trailing_separator.is_some()))
         {
             let (delimiter_range, delimiter_source) = document_line(document, line_index + 1);
             if let Some(delimiter_row) = parse_table_row(delimiter_source)
@@ -2684,6 +2686,23 @@ impl EmphasisDelimiterKind {
             Self::Strong => 2,
         }
     }
+}
+
+pub(crate) fn protected_table_ranges(source: &str) -> Vec<std::ops::Range<usize>> {
+    if !source.contains(['`', '[']) {
+        return Vec::new();
+    }
+    let mut ranges: Vec<_> = code_spans(source, 0, source.len())
+        .into_iter()
+        .map(|s| s.opening_start..s.closing_start + s.len)
+        .collect();
+    ranges.extend(
+        link_spans(source, 0, source.len())
+            .into_iter()
+            .map(|s| s.opening_start..s.closing_start + 1),
+    );
+    ranges.sort_by_key(|r| r.start);
+    ranges
 }
 
 fn inline_spans(source: &str, start: usize, end: usize) -> Vec<InlineSpan> {

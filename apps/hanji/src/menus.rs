@@ -52,6 +52,26 @@ pub(super) fn app_menus() -> Vec<Menu> {
             ],
         },
         Menu {
+            name: "Table".into(),
+            items: vec![
+                MenuItem::action("Insert Table", InsertTable),
+                MenuItem::separator(),
+                MenuItem::action("Insert Row Below", TableAddRow),
+                MenuItem::action("Delete Row", TableRemoveRow),
+                MenuItem::action("Move Row Up", TableMoveRowUp),
+                MenuItem::action("Move Row Down", TableMoveRowDown),
+                MenuItem::separator(),
+                MenuItem::action("Insert Column Right", TableAddColumn),
+                MenuItem::action("Delete Column", TableRemoveColumn),
+                MenuItem::action("Move Column Left", TableMoveColumnLeft),
+                MenuItem::action("Move Column Right", TableMoveColumnRight),
+                MenuItem::separator(),
+                MenuItem::action("Align Left", TableAlignLeft),
+                MenuItem::action("Align Center", TableAlignCenter),
+                MenuItem::action("Align Right", TableAlignRight),
+            ],
+        },
+        Menu {
             name: "View".into(),
             items: vec![
                 MenuItem::action("Toggle File Browser", ToggleFileBrowser),
