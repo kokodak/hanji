@@ -1200,7 +1200,7 @@ impl Hanji {
                         cx.notify();
                         return;
                     }
-                    match editor.session.save_as(path) {
+                    match editor.save_copy_with_images(path) {
                         Ok(()) => {
                             editor.welcome_visible = false;
                             editor.persistence.reset_watch();

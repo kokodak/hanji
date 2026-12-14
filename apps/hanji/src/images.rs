@@ -1,3 +1,4 @@
+mod paths;
 mod remote;
 mod resize;
 pub(super) use resize::Resize;

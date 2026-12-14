@@ -45,7 +45,7 @@ On failure, the temporary file is removed when possible and the session keeps it
 
 ## Image Imports
 
-Pasting raster image data or dropping raster files creates new files in `assets/` beside a named document. Imports use unique names and leave the original files untouched. Undo removes the Markdown insertion only. Files remain available for redo and for other references. Save As copies only the Markdown source.
+Pasting raster image data or dropping raster files creates new files in `assets/` beside a named document. Imports use unique names and leave the original files untouched. Undo removes the Markdown insertion only. Files remain available for redo and for other references. Save As keeps the original images in place. When copying a named document to another folder the app rewrites recognized relative image destinations, including shared reference definitions, relative to the new directory. It updates the editor in one undo step after the file write succeeds.
 
 ## Boundaries
 

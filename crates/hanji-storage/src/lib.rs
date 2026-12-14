@@ -114,10 +114,21 @@ impl DocumentSession {
     }
 
     pub fn save_as(&mut self, path: impl Into<PathBuf>) -> io::Result<()> {
-        let path = path.into();
-        let text = self.editor.source().to_owned();
+        self.save_copy(path, self.editor.source().to_owned())
+    }
 
+    /// Commit any rebased paths to the open document only after the destination is durable.
+    pub fn save_copy(&mut self, path: impl Into<PathBuf>, text: String) -> io::Result<()> {
+        let path = path.into();
         write_markdown(&path, &text)?;
+        if text != self.editor.source() {
+            let end = self.editor.len();
+            let input = TextInput::literal(&text)
+                .replacing(hanji_editor::TextRange::new(0, end))
+                .selecting_after(TextSelection::caret(0));
+            self.replace_text(input)
+                .map_err(|_| io::Error::other("Could not apply rebased paths"))?;
+        }
         self.end_undo_group();
         self.path = path;
         self.saved_text = text;
