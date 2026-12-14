@@ -2,26 +2,21 @@
 
 Status: Proposed
 
+Progress: The initial viewport, projection cache, shared history snapshots, single-edit line indexing, and local benchmarks have landed. The remaining work focuses on invalidation, memory use, and long paragraphs.
+
 Hanji should stay responsive when editing long local Markdown files. Large document work should protect the source-backed WYSIWYG model while avoiding full-document work during ordinary interaction.
 
 This note records the likely bottlenecks and the next optimization tasks. It is a planning document, not a benchmark report.
 
 The currently implemented pipeline and cache boundary are documented in [Projection and Rendering](../architecture/rendering.md).
 
-## Current Risks
+## Remaining Risks
 
-The current editor path appears to scale too closely with total document size:
-
-- Layout projects the whole document and shapes every rendered line.
-- Prepaint projects the whole document again and shapes every rendered line again.
-- Paint iterates every prepared line, even when most lines are outside the viewport.
-- The editor keeps full line snapshots for hit testing, selection, link hitboxes, task markers, and caret placement.
-- Mouse hit testing, caret lookup, and some selection helpers scan line snapshots linearly.
-- Applying an edit clones the text buffer before and after the edit for undo history.
-- Applying an edit rebuilds the full line index after replacing text.
-- A large paste runs synchronously on the UI path, then immediately triggers full projection, layout, and paint work.
-
-These costs are acceptable for small notes, but they compound for large pasted documents. The visible symptom is delayed paste, janky scrolling, and slow caret movement or editing after the paste completes.
+- A text change still requires a full Markdown projection. Large pastes and changes near the start of a document can delay the next frame.
+- An edit still copies the current buffer for a new undo state. Grouped history limits retained snapshots, but long editing sessions can consume substantial memory.
+- Prefix sums may need updates for every following row when a measured height changes.
+- A single long source line has to be shaped as a unit.
+- Image discovery and some structural operations can still visit the entire document.
 
 ## Optimization Principles
 
@@ -59,24 +54,11 @@ Useful scenarios:
 - Move the caret vertically through soft-wrapped long lines.
 - Edit a single character near the top, middle, and end of a large document.
 
-### 2. Introduce Viewport-Based Rendering
+### 2. Extend Viewport Coverage
 
-The renderer should prepare only visible lines plus a small overscan region. This is the highest-priority optimization because scrolling and painting should not require shaping every line in the document.
+Test fast scrolling and distant caret jumps with mixed images, nested lists, large tables, and long code blocks. Investigate partial layout for unusually long paragraphs and the cost of repeated image discovery.
 
-Expected shape:
-
-- Track document range, viewport range, visible ranges, and active reveal range separately.
-- Maintain document layout metadata separately from visible line snapshots.
-- Use the scroll offset and viewport height to determine the visible source line range.
-- Shape and paint only visible lines plus overscan.
-- Keep task marker and link hitboxes only for visible lines.
-- Keep enough mapping data to resolve caret and selection positions outside the viewport without forcing a full render.
-
-Open design question:
-
-- Hanji needs total scroll height even when most lines are not shaped. The first version can use cached measured heights and conservative estimates for unmeasured lines.
-
-### 3. Add A Height Map
+### 3. Refine Height Updates
 
 Viewport rendering needs a source-backed vertical layout index.
 
@@ -89,7 +71,7 @@ Expected shape:
 - Preserve scroll anchors when estimates are corrected.
 - Keep total content height available without shaping every line.
 
-### 4. Cache Line Measurement and Projection
+### 4. Narrow Measurement and Projection Invalidation
 
 Projection and text shaping should be cached per source line or block when the inputs are unchanged.
 
@@ -182,17 +164,9 @@ Hanji should eventually satisfy these targets on a typical local development mac
 - Moving the caret through soft-wrapped lines should stay predictable and responsive.
 - Source-backed WYSIWYG behavior should remain unchanged for hidden markers, reveal policy, links, lists, headings, and fenced code blocks.
 
-## Suggested Implementation Order
+## Suggested Next Steps
 
-1. Add opt-in performance instrumentation.
-2. Add a repeatable large-document fixture or benchmark scenario.
-3. Add benchmark commands and a first baseline result format.
-4. Add internal update flags for document, selection, viewport, geometry, wrap width, and style changes.
-5. Introduce a height map with estimated and measured line heights.
-6. Introduce viewport-scoped line preparation in the renderer.
-7. Add projection and line measurement caches.
-8. Add change-set driven cache invalidation.
-9. Replace linear line lookup paths with indexed lookup helpers.
-10. Convert undo history from full snapshots to edit-based entries.
-11. Make line index updates incremental.
-12. Revisit the text buffer representation only if measurement still points to the core model as the dominant bottleneck.
+1. Record repeated application measurements for mixed documents and long unbroken lines.
+2. Add change-set driven invalidation and measure how much parsing can be reused safely.
+3. Evaluate edit-based history entries and incremental indexing for batches.
+4. Revisit the text buffer representation only if measurement still points to the core model as the dominant bottleneck.

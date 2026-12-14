@@ -44,6 +44,14 @@ Projection uses source coordinates only. It knows nothing about fonts, wrapping 
 
 The app may read `hanji-markdown` projection types directly for rendering. This is a read-only adapter dependency, not a mutation path.
 
+## Viewport and measurement
+
+The [viewport cache](../../apps/hanji/src/renderer/viewport.rs) keeps cumulative row heights for scrolling. Distant rows start with estimates based on line type, length, and width. A binary search locates the first row to measure. GPUI shapes the visible region and about one window of extra rows above and below. Measuring a row replaces its estimate. The renderer adjusts the scroll offset when rows above the visible anchor change height.
+
+The cache retains shaped lines only around the viewport. It drops them when the document revision, source mode, text style, or wrap width changes. Moving a selection invalidates intersecting rows and affected code blocks. Image rows are measured again so loading and live resizing stay visible. Prepaint builds snapshots and hitboxes for the measured range. Navigation to a distant caret requests the target row and refines the scroll position with measured bounds.
+
+A new text revision still requires a full Markdown projection. Image discovery can scan the full projection. A single very long paragraph is measured as one source line.
+
 ## Image Previews
 
 Image spans retain their label and destination ranges. A background GPUI asset loads relative files. The [remote image loader](../../apps/hanji/src/images/remote.rs) starts automatically in live preview, with up to four requests in flight. Only failed requests show a retry control. The editor keeps request state and decoded previews per URL for the current document. Replacing the document drops that state. See [Remote Image Requests](../design/live-preview.md#remote-image-requests).

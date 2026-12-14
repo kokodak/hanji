@@ -487,6 +487,7 @@ struct Hanji {
     hovered_image: Option<(usize, bool)>,
     remote_images: images::RemoteImages,
     last_lines: Vec<LineSnapshot>,
+    layout_cache: std::cell::RefCell<renderer::LayoutCache>,
     last_task_markers: Vec<TaskMarkerHitbox>,
     last_link_hitboxes: Vec<LinkHitbox>,
     editor_scroll: ScrollHandle,
@@ -533,6 +534,7 @@ impl Hanji {
             hovered_image: None,
             remote_images: Default::default(),
             last_lines: Vec::new(),
+            layout_cache: Default::default(),
             last_task_markers: Vec::new(),
             last_link_hitboxes: Vec::new(),
             editor_scroll: ScrollHandle::new(),
@@ -1984,6 +1986,7 @@ impl Hanji {
         self.marked_range = None;
         self.clear_image_layout();
         self.last_lines.clear();
+        self.layout_cache = Default::default();
         self.last_task_markers.clear();
         self.last_link_hitboxes.clear();
         self.last_edited_at = document_modified_time(self.session.path());
@@ -2004,6 +2007,12 @@ impl Hanji {
         let selection = self.session.editor().selection().range();
         let target_offset = self.selection_head.unwrap_or(selection.end);
         let Some(line) = line_for_offset(&self.last_lines, target_offset) else {
+            // Measure the target row before scrolling to a distant caret.
+            self.layout_cache.borrow_mut().reveal = self
+                .session
+                .editor()
+                .line_index_at_offset(target_offset)
+                .ok();
             return;
         };
 
@@ -2097,7 +2106,7 @@ impl Hanji {
         };
 
         if position.y < first_line.bounds.top() {
-            return 0;
+            return first_line.range.start;
         }
 
         let Some(last_line) = self.last_lines.last() else {
@@ -2105,7 +2114,7 @@ impl Hanji {
         };
 
         if position.y > last_line.bounds.bottom() {
-            return self.session.editor().len();
+            return last_line.range.end;
         }
 
         let line = self
@@ -2239,10 +2248,7 @@ impl Hanji {
     }
 
     fn line_for_offset(&self, offset: usize) -> Option<&LineSnapshot> {
-        self.last_lines
-            .iter()
-            .find(|line| offset >= line.range.start && offset <= line.range.end)
-            .or_else(|| self.last_lines.last())
+        line_for_offset(&self.last_lines, offset)
     }
 
     fn line_index_for_offset(&self, offset: usize) -> Option<(usize, &LineSnapshot)> {
@@ -2250,11 +2256,6 @@ impl Hanji {
             .iter()
             .enumerate()
             .find(|(_, line)| offset >= line.range.start && offset <= line.range.end)
-            .or_else(|| {
-                self.last_lines
-                    .last()
-                    .map(|line| (self.last_lines.len() - 1, line))
-            })
     }
 
     fn snap_byte_range(&self, range: Range<usize>) -> Range<usize> {
@@ -2280,7 +2281,11 @@ impl Hanji {
         self.last_edited_at = SystemTime::now();
         self.reset_caret_blink();
         self.update_window_title(window);
-        self.scroll_selection_into_view();
+        // Edits can move the caret to a new wrapped row even at a known byte offset.
+        let document = self.session.editor();
+        self.layout_cache.get_mut().reveal = document
+            .line_index_at_offset(document.selection().head())
+            .ok();
         cx.notify();
     }
 

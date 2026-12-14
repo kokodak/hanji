@@ -760,7 +760,6 @@ pub(crate) fn line_for_offset(lines: &[LineSnapshot], offset: usize) -> Option<&
     lines
         .iter()
         .find(|line| offset >= line.range.start && offset <= line.range.end)
-        .or_else(|| lines.last())
 }
 
 #[cfg(test)]

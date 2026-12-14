@@ -1,3 +1,6 @@
+mod viewport;
+pub(crate) use viewport::LayoutCache;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -93,8 +96,27 @@ struct MeasuredTableCellLineLayout {
     height: Pixels,
 }
 
+impl MeasuredLineLayout {
+    fn height(&self) -> f32 {
+        match self {
+            Self::Text {
+                text_height,
+                previews,
+                ..
+            } => previews
+                .iter()
+                .fold(f32::from(*text_height), |height, preview| {
+                    height + f32::from(preview.height())
+                }),
+            Self::Table(row) => f32::from(row.row_height),
+        }
+    }
+}
+
 struct MeasuredDocumentLayout {
-    lines: Vec<MeasuredLineLayout>,
+    first: usize,
+    top: f32,
+    lines: Vec<Rc<MeasuredLineLayout>>,
     height: Pixels,
 }
 
@@ -277,8 +299,6 @@ impl Element for EditorElement {
         let mut table_preview_rows = Vec::new();
         let mut code_block_background_runs = Vec::new();
         let mut code_block_background_run = None;
-        let mut top = 0.0;
-
         let document = editor.session.editor();
         let selection = document.selection().range();
 
@@ -287,14 +307,14 @@ impl Element for EditorElement {
         let measured_document = measured_layout
             .as_ref()
             .expect("editor measurement has not been performed");
-        assert_eq!(measured_document.lines.len(), projection.lines().len());
+        let mut top = measured_document.top;
 
-        for (line_index, line) in projection.lines().iter().enumerate() {
+        for (index, measured) in measured_document.lines.iter().enumerate() {
+            let line = &projection.lines()[measured_document.first + index];
             let presentation = projected_presentation(line);
             let mut visible_segments = line.visible_segments_revealing_source_in(Some(selection));
             if let MarkdownLine::Table { role } = line.kind {
-                let MeasuredLineLayout::Table(table_layout) = &measured_document.lines[line_index]
-                else {
+                let MeasuredLineLayout::Table(table_layout) = measured.as_ref() else {
                     panic!("measured text layout does not match projected table line");
                 };
                 let row_layout_bounds = Bounds::new(
@@ -373,7 +393,7 @@ impl Element for EditorElement {
                 text_height,
                 wrap_width,
                 previews,
-            } = &measured_document.lines[line_index]
+            } = measured.as_ref()
             else {
                 panic!("measured table layout does not match projected text line");
             };
@@ -472,7 +492,7 @@ impl Element for EditorElement {
             ));
             lines.push(line_snapshot);
         }
-        debug_assert_eq!(px(top.max(LINE_HEIGHT)), measured_document.height);
+        debug_assert!(px(top) <= measured_document.height + px(1.));
         flush_blockquote_bar_run(&mut blockquote_bar_runs, &mut blockquote_bar_run);
         flush_code_block_background_run(
             &mut code_block_background_runs,
@@ -585,14 +605,22 @@ impl Element for EditorElement {
             window.paint_quad(cursor);
         }
 
-        let lines = prepaint.lines.clone();
-        let task_markers = prepaint.task_marker_hitboxes.clone();
-        let link_hitboxes = prepaint.link_hitboxes.clone();
-        self.editor.update(cx, |editor, _cx| {
+        let lines = std::mem::take(&mut prepaint.lines);
+        let task_markers = std::mem::take(&mut prepaint.task_marker_hitboxes);
+        let link_hitboxes = std::mem::take(&mut prepaint.link_hitboxes);
+        self.editor.update(cx, |editor, cx| {
             editor.last_images = images;
             editor.last_lines = lines;
             editor.last_task_markers = task_markers;
             editor.last_link_hitboxes = link_hitboxes;
+            let reveal = editor.layout_cache.borrow_mut().reveal.take();
+            if reveal.is_some() {
+                let before = editor.editor_scroll.offset();
+                editor.scroll_selection_into_view();
+                if editor.editor_scroll.offset() != before {
+                    cx.defer_in(window, |_, _, cx| cx.notify());
+                }
+            }
         });
     }
 }
@@ -633,109 +661,162 @@ fn measure_document(
     let selection = document.selection().range();
     let text_style = window.text_style();
     let projection = document.cached_projection();
-    let mut height = 0.0;
-    let mut lines = Vec::with_capacity(projection.lines().len());
-    let mut language = None;
-
-    let mut alignments = Vec::new();
-    for (index, line) in projection.lines().iter().enumerate() {
-        let presentation = projected_presentation(line);
-        let mut visible_segments = line.visible_segments_revealing_source_in(Some(selection));
-        if matches!(line.kind, MarkdownLine::Table { .. }) {
-            if matches!(
-                line.kind,
-                MarkdownLine::Table {
-                    role: MarkdownTableLine::Header
-                }
-            ) {
-                let delimiter = &projection.lines()[index + 1];
-                alignments = delimiter
-                    .table_cells()
-                    .iter()
-                    .map(|cell| {
-                        let marker =
-                            &document.source()[cell.content_range.start..cell.content_range.end];
-                        match (marker.starts_with(':'), marker.ends_with(':')) {
-                            (true, true) => 0.5,
-                            (false, true) => 1.,
-                            _ => 0.,
-                        }
-                    })
-                    .collect();
-            }
-            let table_layout = measure_table_line(
-                editor,
-                loaded,
-                &alignments,
-                line,
-                &visible_segments,
-                line.table_column_count().unwrap_or(1).max(1),
-                container_width,
-                presentation,
-                &text_style,
-                window,
-            );
-            height += f32::from(table_layout.row_height);
-            lines.push(MeasuredLineLayout::Table(table_layout));
-            continue;
+    let mut cache = editor.layout_cache.borrow_mut();
+    cache.prepare(
+        projection.lines(),
+        editor.session.revision(),
+        document.source_mode(),
+        container_width,
+        &text_style,
+    );
+    let span = f32::from(window.viewport_size().height);
+    let scroll = -f32::from(editor.editor_scroll.offset().y);
+    let (first, top, mut bottom) = cache.window(scroll, span);
+    let anchor = cache.anchor(scroll);
+    let through = cache.reveal.or_else(|| anchor.map(|(index, _)| index));
+    let mut lines = Vec::new();
+    let mut y = top;
+    for (index, line) in projection.lines().iter().enumerate().skip(first) {
+        if cache.reveal == Some(index) {
+            bottom = bottom.max(y + 1.5 * span);
         }
-        let content_offset_width = hidden_list_content_offset_width_for_layout(
-            line.kind,
-            line.source,
-            line.range,
-            line.marker_range,
-            &visible_segments,
-            presentation,
-            &text_style,
-            window,
-        );
-        let wrap_width = line_wrap_width(container_width, presentation, content_offset_width);
-        let previews: Vec<_> = line
-            .inlines
+        // Preserve the first visible row as estimates above it become exact.
+        if let Some((row, previous)) = anchor
+            && index == row
+            && y != previous
+        {
+            let mut offset = editor.editor_scroll.offset();
+            offset.y -= px(y - previous);
+            editor.editor_scroll.set_offset(offset);
+            bottom += y - previous;
+        }
+        if y >= bottom && through.is_none_or(|target| index > target) {
+            break;
+        }
+        let row = cache.lookup(index, line, selection).unwrap_or_else(|| {
+            Rc::new(measure_line(
+                editor,
+                line,
+                selection,
+                container_width,
+                &text_style,
+                loaded,
+                window,
+            ))
+        });
+        y += row.height();
+        lines.push(row);
+    }
+    cache.store(first, &lines, selection);
+    // Apply distant jumps before the scroll container clamps its new extent.
+    if let Some(y) = cache.reveal.and_then(|index| cache.row_top(index)) {
+        let mut offset = editor.editor_scroll.offset();
+        let viewport = editor.editor_scroll.bounds().size.height;
+        if y < -offset.y || y + px(LINE_HEIGHT) > viewport - offset.y {
+            offset.y = (px(crate::CARET_SCROLL_MARGIN) - y).min(px(0.));
+            editor.editor_scroll.set_offset(offset);
+        }
+    }
+    MeasuredDocumentLayout {
+        first,
+        top,
+        lines,
+        height: px(cache.height().max(LINE_HEIGHT)),
+    }
+}
+
+fn measure_line(
+    editor: &Hanji,
+    line: &ProjectedLine<'_>,
+    selection: TextRange,
+    container_width: Pixels,
+    text_style: &TextStyle,
+    loaded: &images::LoadedImages,
+    window: &mut Window,
+) -> MeasuredLineLayout {
+    let document = editor.session.editor();
+    let projection = document.cached_projection();
+    let presentation = projected_presentation(line);
+    let mut visible_segments = line.visible_segments_revealing_source_in(Some(selection));
+    if let Some(table) = line.table_range() {
+        // The header and delimiter may be outside the viewport.
+        let header = document
+            .line_index_at_offset(table.start)
+            .expect("valid projected table");
+        let delimiter = &projection.lines()[header + 1];
+        let alignments: Vec<_> = delimiter
+            .table_cells()
             .iter()
-            .filter_map(|inline| {
-                let image = loaded.get(&inline.source_range.start)?;
-                Some(images::Preview::new(
-                    inline, editor, image, wrap_width, window,
-                ))
+            .map(|cell| {
+                let marker = &document.source()[cell.content_range.start..cell.content_range.end];
+                match (marker.starts_with(':'), marker.ends_with(':')) {
+                    (true, true) => 0.5,
+                    (false, true) => 1.,
+                    _ => 0.,
+                }
             })
             .collect();
-        images::hide_preview_sources(&mut visible_segments, &previews);
-        let line_text: SharedString = visible_text_from_segments(&visible_segments).into();
-        let mut runs = line_text_runs(&visible_segments, presentation, &text_style);
-        if let Some(range) = line.language_range() {
-            language = crate::syntax::language(&document.source()[range.start..range.end]);
-        } else if let Some(lang) = language
-            && matches!(
-                line.kind,
-                MarkdownLine::CodeBlock {
-                    role: hanji_markdown::MarkdownCodeBlockLine::Content
-                }
-            )
-        {
-            crate::syntax::highlight(line.source, lang, &mut runs);
-        }
-        let layout = shape_wrapped_line(line_text, presentation, &runs, wrap_width, window);
-        let text_height = if visible_segments.is_empty() && !previews.is_empty() {
-            px(0.)
-        } else {
-            layout.size(px(presentation.line_height)).height
-        };
-        height += f32::from(text_height);
-        for preview in &previews {
-            height += f32::from(preview.height());
-        }
-        lines.push(MeasuredLineLayout::Text {
-            layout,
-            text_height,
-            wrap_width,
-            previews,
-        });
+        let table_layout = measure_table_line(
+            editor,
+            loaded,
+            &alignments,
+            line,
+            &visible_segments,
+            line.table_column_count().unwrap_or(1).max(1),
+            container_width,
+            presentation,
+            text_style,
+            window,
+        );
+        return MeasuredLineLayout::Table(table_layout);
     }
-
-    MeasuredDocumentLayout {
-        lines,
-        height: px(height.max(LINE_HEIGHT)),
+    let content_offset_width = hidden_list_content_offset_width_for_layout(
+        line.kind,
+        line.source,
+        line.range,
+        line.marker_range,
+        &visible_segments,
+        presentation,
+        text_style,
+        window,
+    );
+    let wrap_width = line_wrap_width(container_width, presentation, content_offset_width);
+    let previews: Vec<_> = line
+        .inlines
+        .iter()
+        .filter_map(|inline| {
+            let image = loaded.get(&inline.source_range.start)?;
+            Some(images::Preview::new(
+                inline, editor, image, wrap_width, window,
+            ))
+        })
+        .collect();
+    images::hide_preview_sources(&mut visible_segments, &previews);
+    let line_text: SharedString = visible_text_from_segments(&visible_segments).into();
+    let mut runs = line_text_runs(&visible_segments, presentation, text_style);
+    if matches!(
+        line.kind,
+        MarkdownLine::CodeBlock {
+            role: hanji_markdown::MarkdownCodeBlockLine::Content
+        }
+    ) && let Some(block) = line.code_block_range
+        && let Ok(index) = document.line_index_at_offset(block.start)
+        && let Some(range) = projection.lines()[index].language_range()
+        && let Some(lang) = crate::syntax::language(&document.source()[range.start..range.end])
+    {
+        crate::syntax::highlight(line.source, lang, &mut runs);
+    }
+    let layout = shape_wrapped_line(line_text, presentation, &runs, wrap_width, window);
+    let text_height = if visible_segments.is_empty() && !previews.is_empty() {
+        px(0.)
+    } else {
+        layout.size(px(presentation.line_height)).height
+    };
+    MeasuredLineLayout::Text {
+        layout,
+        text_height,
+        wrap_width,
+        previews,
     }
 }
 

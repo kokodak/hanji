@@ -2,6 +2,8 @@
 
 Status: Proposed
 
+Progress: The local Rust and GPUI scenarios below are available. Broader fixture coverage and automated performance budgets remain open.
+
 Performance work needs repeatable measurement before and after each change. The benchmark suite should follow the same boundaries as the product architecture: core text edits, Markdown projection, renderer preparation, and app-level interaction.
 
 This plan supports [Large Document Performance](large-document-performance.md). Microbenchmarks identify hot paths, while user-facing budgets come from complete scenarios such as paste, scroll, type, select, and caret movement.

@@ -588,6 +588,116 @@ fn autosave_waits_for_idle_and_stops_on_external_changes(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn cached_lines_follow_marker_reveal_mode_and_edits(cx: &mut TestAppContext) {
+    let (view, cx) = editor_window(cx, "First\n**marked**");
+    view.update(cx, |v, _| {
+        assert_eq!(v.last_lines[1].layout.text.as_ref(), "marked")
+    });
+    cx.simulate_keystrokes("cmd-down left left left");
+    view.update(cx, |v, _| {
+        assert_eq!(v.last_lines[1].layout.text.as_ref(), "**marked**")
+    });
+    cx.simulate_keystrokes("cmd-up");
+    view.update(cx, |v, _| {
+        assert_eq!(v.last_lines[1].layout.text.as_ref(), "marked")
+    });
+    cx.simulate_keystrokes("cmd-shift-m");
+    view.update(cx, |v, _| {
+        assert_eq!(v.last_lines[1].layout.text.as_ref(), "**marked**")
+    });
+    cx.simulate_keystrokes("cmd-shift-m cmd-down left left");
+    cx.simulate_input("!");
+    cx.simulate_keystrokes("cmd-up");
+    view.update(cx, |v, _| {
+        assert_eq!(v.last_lines[1].layout.text.as_ref(), "marked!")
+    });
+}
+
+#[gpui::test]
+fn viewport_tracks_distant_jumps_and_scrolls_independently_of_the_caret(cx: &mut TestAppContext) {
+    let source = "A **short** line\n".repeat(3000);
+    let (view, cx) = editor_window(cx, &source);
+    view.update(cx, |v, _| {
+        assert!(v.last_lines.len() < 300);
+        assert_eq!(v.last_lines[0].range.start, 0);
+    });
+    cx.simulate_keystrokes("cmd-down");
+    cx.run_until_parked();
+    view.update(cx, |v, cx| {
+        let last = v.line_for_offset(source.len()).unwrap();
+        let viewport = v.editor_scroll.bounds();
+        assert!(last.bounds.top() >= viewport.top() && last.bounds.bottom() <= viewport.bottom());
+        assert!(v.last_lines.len() < 300);
+        assert!(v.line_for_offset(0).is_none());
+        v.editor_scroll.set_offset(point(px(0.), px(-20000.)));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    view.update(cx, |v, _| {
+        assert!(v.last_lines[0].range.start > 0);
+        assert!(v.line_for_offset(source.len()).is_none());
+        assert_eq!(v.session.editor().selection().head(), source.len());
+        let viewport = v.editor_scroll.bounds();
+        assert!(v.last_lines[0].bounds.top() < viewport.top());
+        assert!(v.last_lines.last().unwrap().bounds.bottom() > viewport.bottom());
+    });
+    cx.simulate_keystrokes("cmd-up");
+    view.update(cx, |v, _| {
+        assert!(v.line_for_offset(0).is_some());
+        assert_eq!(v.editor_scroll.offset().y, px(0.));
+    });
+}
+
+#[gpui::test]
+fn large_wrapped_paste_reveals_its_end_then_undo_returns_to_the_start(cx: &mut TestAppContext) {
+    let source = ("A **wrapped** paragraph with [links](docs.md). ".repeat(9) + "\n").repeat(800);
+    let (view, cx) = editor_window(cx, "End");
+    cx.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string(source.clone())));
+    cx.simulate_keystrokes("cmd-v");
+    cx.run_until_parked();
+    view.update(cx, |v, _| {
+        assert_eq!(v.session.editor().selection().head(), source.len());
+        let line = v.line_for_offset(source.len()).unwrap();
+        assert_eq!(line.layout.text.as_ref(), "End");
+        let viewport = v.editor_scroll.bounds();
+        assert!(
+            line.bounds.top() >= viewport.top() && line.bounds.bottom() <= viewport.bottom(),
+            "caret line {:?}, viewport {:?}",
+            line.bounds,
+            viewport
+        );
+        assert!(v.last_lines.len() < 300);
+    });
+    cx.simulate_keystrokes("cmd-z");
+    cx.run_until_parked();
+    view.update(cx, |v, _| {
+        assert_eq!(v.session.editor().source(), "End");
+        assert_eq!(v.last_lines.len(), 1);
+        assert_eq!(v.last_lines[0].range.start, 0);
+        assert_eq!(v.editor_scroll.offset().y, px(0.));
+    });
+}
+
+#[gpui::test]
+fn jumping_into_a_large_table_uses_the_offscreen_alignment_row(cx: &mut TestAppContext) {
+    let source = format!(
+        "| Name | Qty |\n| --- | ---: |\n{}| Last | 5 |",
+        "| Item | 1 |\n".repeat(500)
+    );
+    let (view, cx) = editor_window(cx, &source);
+    cx.simulate_keystrokes("cmd-down");
+    cx.run_until_parked();
+    view.update(cx, |v, _| {
+        assert!(v.last_lines[0].range.start > 0);
+        let last = v.line_for_offset(source.len()).unwrap();
+        let qty = last
+            .source_caret_position(source.rfind('5').unwrap())
+            .unwrap();
+        assert!(qty.x > last.bounds.size.width * 0.9);
+    });
+}
+
+#[gpui::test]
 #[ignore = "Local GPUI performance measurement"]
 fn benchmark_large_document(cx: &mut TestAppContext) {
     let source =
