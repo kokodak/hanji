@@ -431,10 +431,11 @@ fn typing_an_image_opener_repeatedly_keeps_the_editor_responsive(cx: &mut TestAp
     for _ in 0..3 {
         cx.simulate_input("![");
         view.update(cx, |view, _| {
-            assert_eq!(view.session.editor().source(), "![");
+            assert_eq!(view.session.editor().source(), "![]()");
+            assert_eq!(view.session.editor().selection().head(), 2);
             assert!(view.last_images.is_empty());
         });
-        cx.simulate_keystrokes("backspace backspace");
+        cx.simulate_keystrokes("backspace");
     }
     cx.simulate_input("![photo](image.png)");
     view.update(cx, |view, _| {

@@ -92,7 +92,7 @@ fn preview_path(document: &Path, destination: &str) -> Option<PathBuf> {
     Some(document.with_file_name(path))
 }
 
-fn sources(session: &DocumentSession) -> Vec<(usize, Source)> {
+fn sources(session: &DocumentSession, cache: &RemoteImages) -> Vec<(usize, Source)> {
     let doc = session.editor();
     if doc.source_mode() || !doc.source().contains("![") {
         return Vec::new();
@@ -106,9 +106,18 @@ fn sources(session: &DocumentSession) -> Vec<(usize, Source)> {
                 return None;
             };
             let url = &doc.source()[markers.destination.start..markers.destination.end];
-            let source = remote::destination(url)
-                .map(Source::Remote)
-                .or_else(|| preview_path(session.path(), url).map(Source::Local))?;
+            let source = if let Some(url) = remote::destination(url) {
+                // A generated closing parenthesis can make a partially typed URL look complete.
+                let caret = doc.selection().head();
+                if (markers.destination.start..=markers.destination.end).contains(&caret)
+                    && !cache.contains(&url)
+                {
+                    return None;
+                }
+                Source::Remote(url)
+            } else {
+                Source::Local(preview_path(session.path(), url)?)
+            };
             Some((inline.source_range.start, source))
         })
         .collect()
@@ -126,7 +135,8 @@ pub(super) fn load(
     window: &mut Window,
     cx: &mut App,
 ) -> LoadedImages {
-    let sources = sources(&editor.read(cx).session);
+    let view = editor.read(cx);
+    let sources = sources(&view.session, &view.remote_images);
     if sources
         .iter()
         .any(|(_, source)| matches!(source, Source::Remote(_)))
@@ -502,7 +512,7 @@ mod tests {
         let markdown = import_image(&path, bytes).unwrap();
         let mut session = DocumentSession::new(&path, format!("Text {markdown}"));
         session.set_selection(TextSelection::caret(0)).unwrap();
-        let Source::Local(saved) = &sources(&session)[0].1 else {
+        let Source::Local(saved) = &sources(&session, &RemoteImages::default())[0].1 else {
             panic!("expected local asset")
         };
         assert_eq!(fs::read(saved).unwrap(), bytes.as_slice());
@@ -515,10 +525,10 @@ mod tests {
     fn preview_stays_visible_during_edits_and_disappears_in_source_mode() {
         let mut s = DocumentSession::new("/notes/page.md", "Text ![a](./one%20two.png)");
         assert_eq!(
-            sources(&s),
+            sources(&s, &RemoteImages::default()),
             vec![(5, Source::Local(PathBuf::from("/notes/one two.png")))]
         );
-        let expected = sources(&s);
+        let expected = sources(&s, &RemoteImages::default());
         for selection in [
             TextSelection::caret(5),
             TextSelection::caret(6),
@@ -526,10 +536,10 @@ mod tests {
             TextSelection::new(0, s.editor().len()),
         ] {
             s.set_selection(selection).unwrap();
-            assert_eq!(sources(&s), expected);
+            assert_eq!(sources(&s, &RemoteImages::default()), expected);
         }
         s.set_source_mode(true);
-        assert!(sources(&s).is_empty());
+        assert!(sources(&s, &RemoteImages::default()).is_empty());
         for invalid in ["file:///bad.jpg", "//remote/a.jpg", "/tmp/a.jpg", "bad.md"] {
             assert!(preview_path(s.path(), invalid).is_none());
         }

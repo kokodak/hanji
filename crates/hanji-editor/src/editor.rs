@@ -986,3 +986,37 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod pairing_tests {
+    use super::*;
+    fn type_keys(editor: &mut Editor, keys: &str) {
+        for key in keys.chars() {
+            editor
+                .replace_text(TextInput::typing(key.to_string()))
+                .unwrap();
+        }
+    }
+    #[test]
+    fn pairs_skip_closers_and_keep_fence_completion() {
+        for (input, expected) in [
+            ("![x](a.png)", "![x](a.png)"),
+            ("[a](b)", "[a](b)"),
+            ("`x`", "`x`"),
+            ("~~a~", "~~a~~"),
+            ("```", "```\n\n```"),
+            ("~~~", "~~~\n\n~~~"),
+            (r"\[", r"\["),
+        ] {
+            let mut e = Editor::new("");
+            type_keys(&mut e, input);
+            assert_eq!(e.source(), expected, "{input}");
+        }
+        for keys in ["![", "[", "(", "~~", "`"] {
+            let mut e = Editor::new("");
+            type_keys(&mut e, keys);
+            e.execute(Command::DeleteBackward).unwrap();
+            assert_eq!(e.source(), "", "{keys}");
+        }
+    }
+}

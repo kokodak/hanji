@@ -94,6 +94,10 @@ impl Default for RemoteImages {
 }
 
 impl RemoteImages {
+    pub(super) fn contains(&self, url: &Url) -> bool {
+        self.entries.contains_key(url)
+    }
+
     #[cfg(test)]
     pub(crate) fn fixture() -> Self {
         Self {

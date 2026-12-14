@@ -221,7 +221,7 @@ pub fn marker_autocomplete_edit(
 ) -> Option<(Range<usize>, String, Range<usize>)> {
     if !matches!(
         new_text,
-        "*" | "**" | "***" | "~" | "~~" | "~~~" | "`" | "``" | "```"
+        "*" | "**" | "***" | "~" | "~~" | "~~~" | "`" | "``" | "```" | "[" | "(" | "!["
     ) {
         return None;
     }
@@ -232,17 +232,81 @@ pub fn marker_autocomplete_edit(
         return marker_wrap_selection_edit(text, range, new_text);
     }
 
+    let prefix = &text[..range.start];
+    let suffix = &text[range.start..];
+    let boundary = suffix
+        .chars()
+        .next()
+        .is_none_or(|c| c.is_whitespace() || ")]}.,;:!?".contains(c));
+    if boundary {
+        let pair = match new_text {
+            "![" => Some(("![]()", 2)),
+            "[" if prefix.ends_with('!')
+                && !crate::projection::is_escaped_marker(text, range.start - 1) =>
+            {
+                Some(("[]()", 1))
+            }
+            "[" => Some(("[]", 1)),
+            "(" => Some(("()", 1)),
+            "`" if !prefix.ends_with('`') => Some(("``", 1)),
+            "~" if previous_text_is_exact_marker(text, range.start, "~")
+                && !literal_context(text, range.start - 1)
+                && prefix.rsplit('\n').next()?.matches("~~").count() % 2 == 0 =>
+            {
+                Some(("~~~", 1))
+            }
+            "~~" if !prefix.ends_with('~') => Some(("~~~~", 2)),
+            _ => None,
+        };
+        if let Some((replacement, distance)) = pair {
+            let caret = range.start + distance;
+            return Some((range.clone(), replacement.into(), caret..caret));
+        }
+    }
+    if new_text == "~" && prefix.ends_with("~~") && suffix.starts_with("~~") {
+        let (start, end) = line_bounds_for_offset(text, range.start);
+        let line = &text[start..end];
+        if let Some(indent) = fence_indent_for_pending_prefix(line, "~~~~") {
+            let eol = hanji_core::line_ending(text);
+            let caret = range.start + 1 + eol.len();
+            return Some((
+                range.start..end,
+                format!("~{eol}{eol}{indent}~~~"),
+                caret..caret,
+            ));
+        }
+    }
     code_fence_autocomplete_edit(text, range, new_text)
         .or_else(|| strong_marker_autocomplete_edit(text, range, new_text))
 }
 
 pub fn marker_skip_offset(text: &str, range: &Range<usize>, new_text: &str) -> Option<usize> {
-    if range.start != range.end || !matches!(new_text, "*" | "**") {
+    if !range.is_empty() || !matches!(new_text, "*" | "**" | "]" | ")" | "`" | "~" | "~~" | "(") {
         return None;
     }
-
+    let prefix = text.get(..range.start)?.rsplit('\n').next()?;
+    let suffix = text.get(range.start..)?;
+    if new_text == "`"
+        && suffix.starts_with('`')
+        && prefix.contains('`')
+        && !has_unclosed_code_fence_before(text, range.start - prefix.len())
+        && !crate::projection::is_escaped_marker(text, range.start)
+    {
+        return Some(range.start + 1);
+    }
     if literal_context(text, range.start) {
         return None;
+    }
+    match new_text {
+        "]" if suffix.starts_with(']') && prefix.contains('[') => return Some(range.start + 1),
+        ")" if suffix.starts_with(')') && prefix.contains('(') => return Some(range.start + 1),
+        "(" if prefix.ends_with(']') && suffix.starts_with("()") => return Some(range.start + 1),
+        "~" if prefix.ends_with("~~") && suffix.starts_with("~~") => return None,
+        "~" | "~~" if suffix.starts_with("~~") && prefix.contains("~~") => {
+            return Some(range.start + 2);
+        }
+        "*" | "**" => {}
+        _ => return None,
     }
     let marker = "**";
     if !text
@@ -264,6 +328,28 @@ pub fn empty_marker_pair_delete_backward_edit(
         return None;
     }
 
+    let prefix = text.get(..range.start)?;
+    let suffix = text.get(range.start..)?;
+    for (left, right) in [
+        ("![", "]()"),
+        ("[", "]"),
+        ("(", ")"),
+        ("`", "`"),
+        ("~~", "~~"),
+    ] {
+        if let Some(before) = prefix.strip_suffix(left)
+            && suffix.starts_with(right)
+            && !literal_context(text, before.len())
+            && !(left == "`" && (before.ends_with('`') || suffix.starts_with("``")))
+        {
+            let start = before.len();
+            return Some((
+                start..range.start + right.len(),
+                String::new(),
+                start..start,
+            ));
+        }
+    }
     let marker = "**";
     let opening_start = range.start.checked_sub(marker.len())?;
     let closing_end = range.start + marker.len();
@@ -288,6 +374,20 @@ fn marker_wrap_selection_edit(
     new_text: &str,
 ) -> Option<(Range<usize>, String, Range<usize>)> {
     match new_text {
+        "[" | "(" | "![" => {
+            let close = match new_text {
+                "[" => "]",
+                "(" => ")",
+                _ => "]()",
+            };
+            let start = range.start + new_text.len();
+            let selected = text.get(range.clone())?;
+            Some((
+                range.clone(),
+                format!("{new_text}{selected}{close}"),
+                start..start + selected.len(),
+            ))
+        }
         "*" | "**" | "***" | "`" | "``" | "~" | "~~" => {
             wrap_selection_with_marker(text, range, new_text)
         }
