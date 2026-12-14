@@ -1166,37 +1166,56 @@ pub fn project_source(document: &Document) -> MarkdownProjection<'_> {
     let lines = (0..document.line_count())
         .map(|index| {
             let (range, source) = document_line(document, index);
-            let mut inlines = Vec::new();
-            push_text_inline(
-                &mut inlines,
-                source,
-                range.start,
-                0,
-                source.len(),
-                ProjectedInlineStyle::plain(),
-            );
-            ProjectedLine {
-                range,
-                source,
-                inlines,
-                kind: MarkdownLine::Paragraph,
-                marker_range: None,
-                code_block_range: None,
-                style_ranges: Vec::new(),
-                table: None,
-            }
+            literal_line(range, source)
         })
         .collect();
     MarkdownProjection { lines }
 }
 
+fn literal_line(range: TextRange, source: &str) -> ProjectedLine<'_> {
+    let mut inlines = Vec::new();
+    push_text_inline(
+        &mut inlines,
+        source,
+        range.start,
+        0,
+        source.len(),
+        ProjectedInlineStyle::plain(),
+    );
+    ProjectedLine {
+        range,
+        source,
+        inlines,
+        kind: MarkdownLine::Paragraph,
+        marker_range: None,
+        code_block_range: None,
+        style_ranges: Vec::new(),
+        table: None,
+    }
+}
+
 pub fn project_document(document: &Document) -> MarkdownProjection<'_> {
     let mut lines = Vec::new();
     let mut line_index = 0;
+    let mut comment = false;
 
     while line_index < document.line_count() {
         let (range, source) = document_line(document, line_index);
 
+        if comment || source.contains("<!--") {
+            let mut rest = source;
+            loop {
+                let delimiter = if comment { "-->" } else { "<!--" };
+                let Some((_, tail)) = rest.split_once(delimiter) else {
+                    break;
+                };
+                comment = !comment;
+                rest = tail;
+            }
+            lines.push(literal_line(range, source));
+            line_index += 1;
+            continue;
+        }
         if let Some(opening_fence) = opening_code_fence(source, range.start)
             && let Some((closing_line_index, closing_fence)) = find_closing_code_fence(
                 document,
@@ -1239,6 +1258,20 @@ pub fn project_document(document: &Document) -> MarkdownProjection<'_> {
             continue;
         }
 
+        if opening_code_fence(source, range.start).is_some() {
+            for index in line_index..document.line_count() {
+                let (r, s) = document_line(document, index);
+                lines.push(literal_line(r, s));
+            }
+            break;
+        }
+        if (source.starts_with("    ") || source.starts_with('\t'))
+            && crate::list_item(source).is_none()
+        {
+            lines.push(literal_line(range, source));
+            line_index += 1;
+            continue;
+        }
         if line_index + 1 < document.line_count()
             && let Some(header_row) = parse_table_row(source)
             && header_row.cells.len() >= 2
@@ -1315,12 +1348,24 @@ fn document_line(document: &Document, line_index: usize) -> (TextRange, &str) {
 }
 
 fn project_normal_line<'a>(range: TextRange, source: &'a str) -> ProjectedLine<'a> {
-    let kind = classify_line(source);
+    let quote = blockquote_content_start(source).unwrap_or(0);
+    let kind = if quote > 0
+        && let Some(item) = crate::list_item(&source[quote..])
+    {
+        MarkdownLine::ListItem {
+            marker: item.marker,
+            task: item.task,
+        }
+    } else {
+        classify_line(source)
+    };
     let content_start = match kind {
         MarkdownLine::Heading { .. } => heading_content_start(source).unwrap_or(0),
         MarkdownLine::HorizontalRule => 0,
         MarkdownLine::Blockquote => blockquote_content_start(source).unwrap_or(0),
-        MarkdownLine::ListItem { .. } => list_item_content_start(source).unwrap_or(0),
+        MarkdownLine::ListItem { .. } => {
+            quote + list_item_content_start(&source[quote..]).unwrap_or(0)
+        }
         MarkdownLine::Blank
         | MarkdownLine::Paragraph
         | MarkdownLine::CodeBlock { .. }
@@ -2455,7 +2500,7 @@ impl InlineSpan {
             Self::Escape(span) => span.end,
             Self::Autolink(span) => span.closing_start + 1,
             Self::RawUrl(span) => span.end,
-            Self::Code(span) => span.closing_start + 1,
+            Self::Code(span) => span.closing_start + span.len,
             Self::Emphasis(pair) => pair.closing_start + pair.kind.marker_len(),
             Self::StrongEmphasis(pair) => pair.closing_start + 3,
             Self::Strikethrough(pair) => pair.closing_start + STRIKETHROUGH_MARKER_LEN,
@@ -2499,6 +2544,7 @@ struct RawUrlSpan {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct CodeSpan {
+    len: usize,
     opening_start: usize,
     closing_start: usize,
 }
@@ -2559,8 +2605,20 @@ fn inline_spans(source: &str, start: usize, end: usize) -> Vec<InlineSpan> {
     let link_spans = link_spans(source, start, end);
     let raw_url_spans = raw_url_spans(source, start, end);
     let strikethrough_pairs = strikethrough_pairs(source, start, end, &code_spans);
-    let emphasis_pairs = emphasis_pairs(source, start, end, &code_spans);
-    let strong_emphasis_pairs = strong_emphasis_pairs(source, start, end, &code_spans);
+    let mut emphasis_pairs = emphasis_pairs(source, b'*', start, end, &code_spans);
+    if source.as_bytes()[start..end].contains(&b'_') {
+        emphasis_pairs.extend(self::emphasis_pairs(source, b'_', start, end, &code_spans));
+    }
+    let mut strong_emphasis_pairs = strong_emphasis_pairs(source, b'*', start, end, &code_spans);
+    if source.as_bytes()[start..end].contains(&b'_') {
+        strong_emphasis_pairs.extend(self::strong_emphasis_pairs(
+            source,
+            b'_',
+            start,
+            end,
+            &code_spans,
+        ));
+    }
 
     candidates.extend(
         escape_spans(source, start, end)
@@ -2643,28 +2701,35 @@ pub(crate) fn is_escaped_marker(source: &str, offset: usize) -> bool {
 }
 
 fn code_spans(source: &str, start: usize, end: usize) -> Vec<CodeSpan> {
-    let mut spans = Vec::new();
-    let mut search_start = start;
-
-    while let Some(opening_start) = find_unescaped_byte(source, b'`', search_start, end) {
-        let content_start = opening_start + 1;
-        let Some(closing_start) = find_unescaped_byte(source, b'`', content_start, end) else {
-            search_start = content_start;
-            continue;
-        };
-
-        if closing_start == content_start {
-            search_start = content_start;
-            continue;
-        }
-
-        spans.push(CodeSpan {
-            opening_start,
-            closing_start,
-        });
-        search_start = closing_start + 1;
+    let mut runs = Vec::new();
+    let mut pos = start;
+    while let Some(i) = find_unescaped_byte(source, b'`', pos, end) {
+        let len = source.as_bytes()[i..end]
+            .iter()
+            .take_while(|b| **b == b'`')
+            .count();
+        runs.push((i, len));
+        pos = i + len;
     }
-
+    let mut next = std::collections::HashMap::new();
+    let mut matches = vec![None; runs.len()];
+    for (i, &(_, len)) in runs.iter().enumerate().rev() {
+        matches[i] = next.insert(len, i);
+    }
+    let mut spans = Vec::new();
+    let mut i = 0;
+    while i < runs.len() {
+        if let Some(j) = matches[i] {
+            spans.push(CodeSpan {
+                opening_start: runs[i].0,
+                closing_start: runs[j].0,
+                len: runs[i].1,
+            });
+            i = j + 1;
+        } else {
+            i += 1;
+        }
+    }
     spans
 }
 
@@ -2965,6 +3030,7 @@ fn can_close_strikethrough(source: &str, marker_start: usize) -> bool {
 
 fn emphasis_pairs(
     source: &str,
+    delimiter: u8,
     start: usize,
     end: usize,
     code_spans: &[CodeSpan],
@@ -2975,11 +3041,16 @@ fn emphasis_pairs(
     let mut search_start = start;
 
     while let Some((marker_start, kind)) =
-        find_exact_emphasis_marker(source, search_start, end, code_spans)
+        find_exact_emphasis_marker(source, delimiter, search_start, end, code_spans)
     {
         let marker_len = kind.marker_len();
-        let can_close = can_close_emphasis(source, marker_start);
-        let can_open = can_open_emphasis(source, marker_start, marker_len, end);
+        let can_close = can_close_emphasis(source, marker_start)
+            && (delimiter != b'_'
+                || !next_char(source, marker_start + marker_len, end)
+                    .is_some_and(char::is_alphanumeric));
+        let can_open = can_open_emphasis(source, marker_start, marker_len, end)
+            && (delimiter != b'_'
+                || !previous_char(source, marker_start).is_some_and(char::is_alphanumeric));
         let pending_opening = match kind {
             EmphasisDelimiterKind::Emphasis => &mut pending_emphasis,
             EmphasisDelimiterKind::Strong => &mut pending_strong,
@@ -3008,6 +3079,7 @@ fn emphasis_pairs(
 
 fn strong_emphasis_pairs(
     source: &str,
+    delimiter: u8,
     start: usize,
     end: usize,
     code_spans: &[CodeSpan],
@@ -3017,11 +3089,16 @@ fn strong_emphasis_pairs(
     let mut search_start = start;
 
     while let Some(marker_start) =
-        find_exact_strong_emphasis_marker(source, search_start, end, code_spans)
+        find_exact_strong_emphasis_marker(source, delimiter, search_start, end, code_spans)
     {
         let marker_len = 3;
-        let can_close = can_close_emphasis(source, marker_start);
-        let can_open = can_open_emphasis(source, marker_start, marker_len, end);
+        let can_close = can_close_emphasis(source, marker_start)
+            && (delimiter != b'_'
+                || !next_char(source, marker_start + marker_len, end)
+                    .is_some_and(char::is_alphanumeric));
+        let can_open = can_open_emphasis(source, marker_start, marker_len, end)
+            && (delimiter != b'_'
+                || !previous_char(source, marker_start).is_some_and(char::is_alphanumeric));
 
         if let Some(opening_start) = pending
             && can_close
@@ -3044,6 +3121,7 @@ fn strong_emphasis_pairs(
 
 fn find_exact_strong_emphasis_marker(
     source: &str,
+    delimiter: u8,
     search_start: usize,
     end: usize,
     code_spans: &[CodeSpan],
@@ -3052,7 +3130,7 @@ fn find_exact_strong_emphasis_marker(
     let mut cursor = search_start;
 
     while cursor < end {
-        if bytes[cursor] == b'*' {
+        if bytes[cursor] == delimiter {
             if is_escaped(source, cursor) {
                 cursor += 1;
                 continue;
@@ -3060,7 +3138,7 @@ fn find_exact_strong_emphasis_marker(
 
             let marker_start = cursor;
 
-            while cursor < end && bytes[cursor] == b'*' {
+            while cursor < end && bytes[cursor] == delimiter {
                 cursor += 1;
             }
 
@@ -3077,6 +3155,7 @@ fn find_exact_strong_emphasis_marker(
 
 fn find_exact_emphasis_marker(
     source: &str,
+    delimiter: u8,
     search_start: usize,
     end: usize,
     code_spans: &[CodeSpan],
@@ -3085,7 +3164,7 @@ fn find_exact_emphasis_marker(
     let mut cursor = search_start;
 
     while cursor < end {
-        if bytes[cursor] == b'*' {
+        if bytes[cursor] == delimiter {
             if is_escaped(source, cursor) {
                 cursor += 1;
                 continue;
@@ -3093,7 +3172,7 @@ fn find_exact_emphasis_marker(
 
             let marker_start = cursor;
 
-            while cursor < end && bytes[cursor] == b'*' {
+            while cursor < end && bytes[cursor] == delimiter {
                 cursor += 1;
             }
 
@@ -3161,7 +3240,7 @@ fn push_projected_inline<'a>(
                 source,
                 source_start,
                 span.opening_start,
-                span.opening_start + 1,
+                span.opening_start + span.len,
                 span.closing_start,
                 style,
                 None,
@@ -3625,7 +3704,7 @@ fn push_code_inline<'a>(
     style: ProjectedInlineStyle,
     style_markers: Option<MarkdownMarkerRanges>,
 ) {
-    let closing_end = closing_start + 1;
+    let closing_end = closing_start + (content_start - opening_start);
     let source_start_offset = style_markers.map_or(opening_start, |markers| {
         markers.opening.start - source_start
     });
@@ -4291,6 +4370,33 @@ mod tests {
                 style: ProjectedInlineStyle::plain(),
             }
         );
+    }
+
+    #[test]
+    fn underscore_rules_and_code_runs_map_to_exact_source() {
+        let d = Document::new("_one_ __two__ ___three___ snake_case_id ``a`b``\n***\n_ _ _");
+        let p = project_document(&d);
+        assert_eq!(
+            p.lines()[0].visible_text(),
+            "one two three snake_case_id a`b"
+        );
+        for line in &p.lines()[1..] {
+            assert_eq!(line.kind, MarkdownLine::HorizontalRule);
+        }
+        for source in [
+            "```md\n![x](a.png)",
+            "<!--\n![x](a.png)\n-->",
+            "    ![x](a.png)",
+        ] {
+            let d = Document::new(source);
+            assert!(
+                project_document(&d)
+                    .lines()
+                    .iter()
+                    .flat_map(|l| &l.inlines)
+                    .all(|i| i.kind == MarkdownInline::Text)
+            );
+        }
     }
 
     #[test]

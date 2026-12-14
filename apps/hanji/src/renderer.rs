@@ -287,7 +287,7 @@ impl Element for EditorElement {
         assert_eq!(measured_document.lines.len(), projection.lines().len());
 
         for (line_index, line) in projection.lines().iter().enumerate() {
-            let presentation = line_presentation(line.kind);
+            let presentation = projected_presentation(line);
             let mut visible_segments = line.visible_segments_revealing_source_in(Some(selection));
             if let MarkdownLine::Table { role } = line.kind {
                 let MeasuredLineLayout::Table(table_layout) = &measured_document.lines[line_index]
@@ -372,6 +372,11 @@ impl Element for EditorElement {
                 container_bounds,
                 presentation.is_blockquote,
             );
+            for depth in 1..quote_depth(line) {
+                let mut inner = container_bounds;
+                inner.origin.x += px(18. * depth as f32);
+                blockquote_bar_runs.push(inner);
+            }
             record_code_block_background_run(
                 &mut code_block_background_runs,
                 &mut code_block_background_run,
@@ -606,7 +611,7 @@ fn measure_document(
     let mut language = None;
 
     for line in projection.lines() {
-        let presentation = line_presentation(line.kind);
+        let presentation = projected_presentation(line);
         let mut visible_segments = line.visible_segments_revealing_source_in(Some(selection));
         if matches!(line.kind, MarkdownLine::Table { .. }) {
             let table_layout = measure_table_line(
@@ -1136,6 +1141,8 @@ fn hidden_list_marker_geometry(
     let marker_range = marker_range?;
     let marker_source = line_source
         .get(marker_range.start - line_range.start..marker_range.end - line_range.start)?;
+    let marker_source =
+        &marker_source[hanji_markdown::blockquote_content_start(marker_source).unwrap_or(0)..];
     let indent_len = list_marker_indent_len(marker_source);
     let content_marker_source = hidden_list_content_marker_source(marker_source, line_kind);
     let marker_cell_width = text_width(
@@ -1193,6 +1200,8 @@ fn hidden_list_content_offset_width_for_layout(
     else {
         return px(0.0);
     };
+    let marker_source =
+        &marker_source[hanji_markdown::blockquote_content_start(marker_source).unwrap_or(0)..];
     let content_marker_source = hidden_list_content_marker_source(marker_source, line_kind);
 
     text_width(
@@ -1763,6 +1772,27 @@ fn code_background_quads_for_range(line: &LineSnapshot, range: TextRange) -> Vec
         .into_iter()
         .map(|bounds| fill(bounds, rgba(0x25231f2a)))
         .collect()
+}
+
+fn quote_depth(line: &ProjectedLine<'_>) -> usize {
+    if !matches!(
+        line.kind,
+        MarkdownLine::Blockquote | MarkdownLine::ListItem { .. }
+    ) {
+        return 0;
+    }
+    let end = hanji_markdown::blockquote_content_start(line.source).unwrap_or(0);
+    line.source[..end].matches('>').count()
+}
+
+fn projected_presentation(line: &ProjectedLine<'_>) -> LinePresentation {
+    let mut presentation = line_presentation(line.kind);
+    let depth = quote_depth(line);
+    if depth > 0 {
+        presentation.text_indent = 18. * depth as f32;
+        presentation.is_blockquote = true;
+    }
+    presentation
 }
 
 fn line_presentation(line: MarkdownLine) -> LinePresentation {

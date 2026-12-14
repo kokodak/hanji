@@ -106,6 +106,9 @@ fn toggle_delimited(
 
     if let Some((outer, inner, current)) = delimited_range(document, range, marker) {
         let new_marker = match (current, marker) {
+            ("__", "*") | ("_", "**") => "___",
+            ("___", "*") => "__",
+            ("___", "**") => "_",
             ("**", "*") | ("*", "**") => "***",
             ("***", "*") => "**",
             ("***", "**") => "*",
@@ -381,7 +384,10 @@ fn delimited_range<'a>(
         }));
     for pair in pairs {
         let current = &document.text()[pair.opening.start..pair.opening.end];
-        if current != marker && !(current.starts_with('*') && marker.starts_with('*')) {
+        if current != marker
+            && !(current.starts_with(['*', '_']) && marker.starts_with('*'))
+            && !(marker == "`" && current.starts_with('`'))
+        {
             continue;
         }
         let outer = TextRange::new(pair.opening.start, pair.closing.end);

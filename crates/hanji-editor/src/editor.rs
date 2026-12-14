@@ -1093,3 +1093,14 @@ mod list_tests {
         assert_eq!(e.source(), "1) a\n2) c");
     }
 }
+
+#[test]
+fn quoted_tasks_continue_then_exit_one_level_at_a_time() {
+    let mut e = Editor::new("> > - [x] done");
+    assert_eq!(e.projection().lines()[0].visible_text(), "done");
+    e.set_selection(TextSelection::caret(e.len())).unwrap();
+    for expected in ["> > - [ ] ", "> > ", "> ", ""] {
+        e.execute(Command::InsertNewline).unwrap();
+        assert_eq!(e.source(), format!("> > - [x] done\n{expected}"));
+    }
+}

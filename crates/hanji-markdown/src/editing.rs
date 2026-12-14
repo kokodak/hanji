@@ -29,15 +29,23 @@ pub fn blockquote_newline_edit_for_line(
     let marker = &line_source[..content_start];
     let content = &line_source[content_start..];
 
-    if content.trim().is_empty() {
-        let caret = line_range.start;
-        return Some((
-            line_range.start..line_range.end,
-            String::new(),
-            caret..caret,
-        ));
+    if range.start >= line_range.start + content_start
+        && let Some(item) = list_item(content)
+    {
+        if content[item.content_start..].trim().is_empty() {
+            let caret = line_range.start + content_start;
+            return Some((caret..line_range.end, String::new(), caret..caret));
+        }
+        let next = next_list_item_marker_text(item.marker, item.task);
+        let indent = &content[..list_indent_len(content)];
+        let replacement = format!("\n{marker}{indent}{next} ");
+        let caret = range.start + replacement.len();
+        return Some((range.clone(), replacement, caret..caret));
     }
-
+    if content.trim().is_empty() {
+        let caret = line_range.start + marker.rfind('>').unwrap_or(0);
+        return Some((caret..line_range.end, String::new(), caret..caret));
+    }
     let replacement = format!("\n{marker}");
     let caret = range.start + replacement.len();
 
@@ -242,6 +250,9 @@ pub fn renumber_list(
         let MarkdownLine::ListItem { marker, .. } = line.kind else {
             break;
         };
+        if blockquote_content_start(line.source).is_some() {
+            break;
+        }
         let indent = list_indent_len(line.source);
         while levels.last().is_some_and(|level| level.0 > indent) {
             levels.pop();

@@ -8,11 +8,11 @@ Hanji implements a focused, source-backed subset of Markdown. This is a behavior
 
 | Syntax | Recognition and preview |
 | --- | --- |
-| Emphasis | Exact single-asterisk delimiters such as `*text*`; markers hide when inactive. |
-| Strong | Exact double-asterisk delimiters such as `**text**`; markers hide when inactive. |
-| Strong emphasis | Exact triple-asterisk delimiters; strong and emphasis styles compose. |
+| Emphasis | Single asterisks or underscores such as `*text*` and `_text_`; markers hide when inactive. |
+| Strong | Double asterisks or underscores such as `**text**` and `__text__`; markers hide when inactive. |
+| Strong emphasis | Triple asterisks or underscores; strong and emphasis styles compose. |
 | Strikethrough | Exact double-tilde delimiters such as `~~text~~`. |
-| Inline code | Backtick-delimited content; Markdown-looking content inside stays literal. |
+| Inline code | Content enclosed by matching backtick runs; Markdown-looking content inside stays literal. |
 | Inline images | `![alt](path)` or `![](path)`. Show relative files and HTTPS images in place of image syntax. Supported formats are PNG, JPEG, GIF, WebP, BMP, and TIFF. |
 | Inline links | `[label](destination)` with non-empty label and whitespace-free non-empty destination. |
 | Autolinks | Angle-bracket `http://` and `https://` URLs. |
@@ -26,15 +26,15 @@ Longer or malformed delimiter runs remain source text. Styled wrappers can compo
 | Syntax | Recognition and preview |
 | --- | --- |
 | ATX headings | Hash run followed by whitespace; inactive marker hides and heading typography remains. |
-| Horizontal rules | At least three hyphens with optional leading indentation and trailing whitespace; inactive source becomes a divider. |
-| Blockquotes | `>` followed by a space; marker hides and a quote gutter is rendered. |
+| Horizontal rules | At least three matching hyphens, asterisks or underscores with optional spaces; inactive source becomes a divider. |
+| Blockquotes | Nested `>` markers with optional spaces and quoted list items. Enter continues quoted tasks and exits empty levels individually. |
 | Unordered lists | Supported bullet marker followed by whitespace; marker moves to the gutter. |
 | Ordered lists | Number and supported delimiter followed by whitespace; marker moves to the gutter. |
 | Task lists | `[ ]`, `[x]`, or `[X]` at list-content start followed by whitespace; checkbox preview is interactive. |
 | Fenced code blocks | Closed backtick or tilde fences using at least three matching markers; content stays literal. |
 | Pipe tables | Rows associated with a valid delimiter row; cells retain source-backed ranges. |
 
-Pending headings, incomplete tasks, unclosed fences, mismatched fence characters, and unsupported structures remain visible source.
+Unclosed fences, four-space indented non-list lines and HTML comment lines are kept literal, including embedded image examples. Pending headings, incomplete tasks, mismatched fence characters, and unsupported structures remain visible source.
 
 ## Live Preview Interaction
 

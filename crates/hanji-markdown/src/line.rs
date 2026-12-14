@@ -109,12 +109,14 @@ pub fn blockquote_content_start(line: &str) -> Option<usize> {
         return None;
     }
 
-    let content = &line[indent..];
-    if content.starts_with("> ") {
-        Some(indent + "> ".len())
-    } else {
-        None
+    let mut pos = indent;
+    while line.as_bytes().get(pos) == Some(&b'>') {
+        pos += 1;
+        if matches!(line.as_bytes().get(pos), Some(b' ' | b'\t')) {
+            pos += 1;
+        }
     }
+    (pos > indent).then_some(pos)
 }
 
 pub fn heading_content_start(line: &str) -> Option<usize> {
@@ -132,15 +134,19 @@ pub fn horizontal_rule_marker_range(line: &str) -> Option<std::ops::Range<usize>
     }
 
     let content = &line[indent..];
-    let marker_len = content.bytes().take_while(|byte| *byte == b'-').count();
-    if marker_len < 3 {
+    let marker = *content.as_bytes().first()?;
+    if !matches!(marker, b'-' | b'*' | b'_') {
         return None;
     }
-
-    content[marker_len..]
-        .bytes()
-        .all(|byte| matches!(byte, b' ' | b'\t'))
-        .then_some(indent..indent + marker_len)
+    let mut count = 0;
+    for b in content.bytes() {
+        if b == marker {
+            count += 1
+        } else if !matches!(b, b' ' | b'\t') {
+            return None;
+        }
+    }
+    (count >= 3).then_some(indent..indent + content.trim_end().len())
 }
 
 pub fn list_item_content_start(line: &str) -> Option<usize> {
@@ -358,8 +364,8 @@ mod tests {
 
     #[test]
     fn classifies_blockquotes() {
-        assert_eq!(classify_line(">"), MarkdownLine::Paragraph);
-        assert_eq!(classify_line(">Quote"), MarkdownLine::Paragraph);
+        assert_eq!(classify_line(">"), MarkdownLine::Blockquote);
+        assert_eq!(classify_line(">Quote"), MarkdownLine::Blockquote);
         assert_eq!(classify_line("> "), MarkdownLine::Blockquote);
         assert_eq!(classify_line("> Quote"), MarkdownLine::Blockquote);
         assert_eq!(classify_line("   > Indented"), MarkdownLine::Blockquote);
@@ -371,7 +377,7 @@ mod tests {
         assert_eq!(blockquote_content_start("> "), Some(2));
         assert_eq!(blockquote_content_start("> Quote"), Some(2));
         assert_eq!(blockquote_content_start("   > Indented"), Some(5));
-        assert_eq!(blockquote_content_start(">Quote"), None);
+        assert_eq!(blockquote_content_start(">Quote"), Some(1));
         assert_eq!(blockquote_content_start("    > Code"), None);
     }
 
