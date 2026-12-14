@@ -7,6 +7,7 @@ mod finder;
 mod images;
 #[cfg(test)]
 mod integration_tests;
+mod menus;
 mod navigation;
 mod renderer;
 mod session;
@@ -24,10 +25,10 @@ use std::{
 
 use gpui::{
     App, Application, Bounds, ClipboardItem, Context, CursorStyle, EntityInputHandler, FocusHandle,
-    Focusable, FontWeight, IntoElement, KeyBinding, Menu, MenuItem, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels, PromptButton, PromptLevel, Render,
-    ScrollHandle, SharedString, SystemMenuType, Timer, TitlebarOptions, UTF16Selection, Window,
-    WindowBounds, WindowOptions, actions, div, point, prelude::*, px, rgb, size,
+    Focusable, FontWeight, IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PathPromptOptions, Pixels, PromptButton, PromptLevel, Render, ScrollHandle,
+    SharedString, Timer, TitlebarOptions, UTF16Selection, Window, WindowBounds, WindowOptions,
+    actions, div, point, prelude::*, px, rgb, size,
 };
 use hanji_core::{byte_offset_to_utf16, utf16_range_to_byte};
 use hanji_editor::{
@@ -389,14 +390,7 @@ fn configure_app_actions(cx: &mut App) {
             });
         }
     });
-    cx.set_menus(vec![Menu {
-        name: "Hanji".into(),
-        items: vec![
-            MenuItem::os_submenu("Services", SystemMenuType::Services),
-            MenuItem::separator(),
-            MenuItem::action("Quit Hanji", Quit),
-        ],
-    }]);
+    cx.set_menus(menus::app_menus());
 }
 
 actions!(

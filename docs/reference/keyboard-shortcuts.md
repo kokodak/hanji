@@ -2,7 +2,7 @@
 
 Status: Current
 
-Shortcuts currently wired up in [`apps/hanji/src/main.rs`](../../apps/hanji/src/main.rs).
+The desktop app binds these shortcuts in [`main.rs`](../../apps/hanji/src/main.rs). The [File, Edit, Format, and View menus](../../apps/hanji/src/menus.rs) expose the same actions for document management, search, formatting, and navigation.
 
 ## Document
 

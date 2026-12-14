@@ -148,3 +148,20 @@ fn navigation_in_the_find_field_does_not_move_the_document_selection(cx: &mut Te
         );
     });
 }
+
+#[gpui::test]
+fn menu_actions_have_handlers_in_the_editor_window(cx: &mut TestAppContext) {
+    let (_view, cx) = editor_window(cx, "note");
+    cx.update(|window, cx| {
+        for menu in menus::app_menus() {
+            for item in menu.items {
+                if let gpui::MenuItem::Action { name, action, .. } = item {
+                    assert!(
+                        window.is_action_available(&*action, cx),
+                        "Missing handler for {name}"
+                    );
+                }
+            }
+        }
+    });
+}
