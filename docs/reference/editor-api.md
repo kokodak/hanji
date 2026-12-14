@@ -48,6 +48,7 @@ pub const fn selection(&self) -> TextSelection;
 pub fn outline(&self) -> Vec<Heading>;
 pub fn source_mode(&self) -> bool;
 pub fn projection(&self) -> MarkdownProjection<'_>;
+pub fn projection_index(&self) -> &MarkdownIndex;
 pub fn cached_projection(&self) -> &MarkdownProjection<'_>;
 pub fn can_undo(&self) -> bool;
 pub fn can_redo(&self) -> bool;
@@ -57,7 +58,7 @@ pub fn can_redo(&self) -> bool;
 
 `set_source_mode(bool)` changes presentation and disables implicit Markdown edits without modifying text, history, or selection.
 
-`cached_projection` shares a parsed snapshot across selection changes and render passes. Text changes and mode switches invalidate the snapshot. Use `projection` when a fresh projection is needed.
+`projection_index` provides per-line access to an immutable snapshot. `line_kind` returns the block classification without parsing inline content. `line` expands a requested row once and `image_lines` visits only potential image rows. `cached_projection` materializes all rows when a command requires a full slice. Use `projection` for an independent full parse.
 
 The borrowed projection is a Rust renderer contract. It is not suitable as a direct JavaScript binding because its data borrows the editor source.
 

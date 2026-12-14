@@ -7,3 +7,4 @@ authors.workspace = true
 
 [dependencies]
 hanji-core.workspace = true
+self_cell.workspace = true

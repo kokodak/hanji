@@ -6,18 +6,25 @@ use crate::{
     table::{MarkdownTableRow, is_delimiter_row, parse_table_row},
 };
 
+mod blocks;
+mod index;
+
+pub use index::MarkdownIndex;
+use std::collections::HashMap;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MarkdownProjection<'a> {
     lines: Vec<ProjectedLine<'a>>,
-    references: std::collections::HashMap<usize, &'a str>,
 }
 
 impl<'a> MarkdownProjection<'a> {
     pub fn reference_destination(&self, label_start: usize) -> Option<&'a str> {
-        self.references.get(&label_start).copied()
+        let i = self
+            .lines
+            .partition_point(|line| line.range.end < label_start);
+        self.line(i)?.reference_destination(label_start)
     }
 
-    /// Read a single source line for a viewport or editing command.
     pub fn line(&self, index: usize) -> Option<&ProjectedLine<'a>> {
         self.lines.get(index)
     }
@@ -203,6 +210,7 @@ pub struct ProjectedLine<'a> {
     pub inlines: Vec<ProjectedInline<'a>>,
     style_ranges: Vec<ProjectedStyleRange>,
     table: Option<ProjectedTableLine>,
+    references: Vec<(usize, &'a str)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -234,6 +242,12 @@ impl ProjectedStyleRange {
 }
 
 impl<'a> ProjectedLine<'a> {
+    pub fn reference_destination(&self, label_start: usize) -> Option<&'a str> {
+        self.references
+            .iter()
+            .find_map(|&(start, dest)| (start == label_start).then_some(dest))
+    }
+
     /// First info-string token, or an insertion point immediately after a bare fence.
     pub fn language_range(&self) -> Option<TextRange> {
         if !matches!(
@@ -1134,15 +1148,12 @@ fn previous_char_with_start(source: &str, end: usize) -> Option<(usize, char)> {
 
 pub fn project_source(document: &Document) -> MarkdownProjection<'_> {
     let lines = (0..document.line_count())
-        .map(|index| {
-            let (range, source) = document_line(document, index);
+        .map(|i| {
+            let (range, source) = document_line(document, i);
             literal_line(range, source)
         })
         .collect();
-    MarkdownProjection {
-        lines,
-        references: Default::default(),
-    }
+    MarkdownProjection { lines }
 }
 
 fn literal_line(range: TextRange, source: &str) -> ProjectedLine<'_> {
@@ -1156,6 +1167,7 @@ fn literal_line(range: TextRange, source: &str) -> ProjectedLine<'_> {
         ProjectedInlineStyle::plain(),
     );
     ProjectedLine {
+        references: Vec::new(),
         range,
         source,
         inlines,
@@ -1168,230 +1180,57 @@ fn literal_line(range: TextRange, source: &str) -> ProjectedLine<'_> {
 }
 
 pub fn project_document(document: &Document) -> MarkdownProjection<'_> {
-    let mut lines = Vec::new();
-    let mut line_index = 0;
-    let mut comment = false;
-    let mut definitions = std::collections::HashMap::new();
-    let mut candidates = Vec::new();
+    index::complete(document)
+}
 
-    while line_index < document.line_count() {
-        let (range, source) = document_line(document, line_index);
-
-        if comment || source.contains("<!--") {
-            let mut rest = source;
-            loop {
-                let delimiter = if comment { "-->" } else { "<!--" };
-                let Some((_, tail)) = rest.split_once(delimiter) else {
-                    break;
-                };
-                comment = !comment;
-                rest = tail;
-            }
-            lines.push(literal_line(range, source));
-            line_index += 1;
+fn resolve_references<'a>(line: &mut ProjectedLine<'a>, definitions: &HashMap<String, &'a str>) {
+    let mut output = Vec::new();
+    for inline in std::mem::take(&mut line.inlines) {
+        if inline.kind != MarkdownInline::Text || inline.style_markers.is_some() {
+            output.push(inline);
             continue;
         }
-        if let Some(opening_fence) = opening_code_fence(source, range.start)
-            && let Some((closing_line_index, closing_fence)) = find_closing_code_fence(
-                document,
-                line_index + 1,
-                opening_fence.marker,
-                opening_fence.marker_len,
-            )
-        {
-            let code_block_range = TextRange::new(range.start, closing_fence.line_range.end);
-
-            lines.push(project_code_block_line(
-                range,
-                source,
-                MarkdownCodeBlockLine::OpeningFence,
-                Some(opening_fence.marker_range),
-                code_block_range,
-            ));
-
-            for content_line_index in line_index + 1..closing_line_index {
-                let (content_range, content_source) = document_line(document, content_line_index);
-                lines.push(project_code_block_line(
-                    content_range,
-                    content_source,
-                    MarkdownCodeBlockLine::Content,
-                    None,
-                    code_block_range,
-                ));
-            }
-
-            let (closing_range, closing_source) = document_line(document, closing_line_index);
-            lines.push(project_code_block_line(
-                closing_range,
-                closing_source,
-                MarkdownCodeBlockLine::ClosingFence,
-                Some(closing_fence.marker_range),
-                code_block_range,
-            ));
-
-            line_index = closing_line_index + 1;
-            continue;
-        }
-
-        if opening_code_fence(source, range.start).is_some() {
-            for index in line_index..document.line_count() {
-                let (r, s) = document_line(document, index);
-                lines.push(literal_line(r, s));
-            }
-            break;
-        }
-        if (source.starts_with("    ") || source.starts_with('\t'))
-            && crate::list_item(source).is_none()
-        {
-            lines.push(literal_line(range, source));
-            line_index += 1;
-            continue;
-        }
-        if line_index + 1 < document.line_count()
-            && let Some(header_row) = parse_table_row(source)
-            && (header_row.cells.len() >= 2
-                || (header_row.leading_separator.is_some()
-                    && header_row.trailing_separator.is_some()))
-        {
-            let (delimiter_range, delimiter_source) = document_line(document, line_index + 1);
-            if let Some(delimiter_row) = parse_table_row(delimiter_source)
-                && delimiter_row.cells.len() == header_row.cells.len()
-                && is_delimiter_row(delimiter_source, &delimiter_row)
-            {
-                let mut body_rows = Vec::new();
-                let mut body_line_index = line_index + 2;
-                while body_line_index < document.line_count() {
-                    let (body_range, body_source) = document_line(document, body_line_index);
-                    let Some(body_row) = parse_table_row(body_source) else {
-                        break;
-                    };
-                    body_rows.push((body_range, body_source, body_row));
-                    body_line_index += 1;
-                }
-
-                let column_count = body_rows
-                    .iter()
-                    .map(|(_, _, row)| row.cells.len())
-                    .fold(header_row.cells.len(), usize::max);
-                let table_end = body_rows
-                    .last()
-                    .map_or(delimiter_range.end, |(range, _, _)| range.end);
-                let table_range = TextRange::new(range.start, table_end);
-                lines.push(project_table_line(
-                    range,
-                    source,
-                    MarkdownTableLine::Header,
-                    &header_row,
-                    table_range,
-                    column_count,
-                ));
-                lines.push(project_table_line(
-                    delimiter_range,
-                    delimiter_source,
-                    MarkdownTableLine::Delimiter,
-                    &delimiter_row,
-                    table_range,
-                    column_count,
-                ));
-                for (body_range, body_source, body_row) in body_rows {
-                    lines.push(project_table_line(
-                        body_range,
-                        body_source,
-                        MarkdownTableLine::Body,
-                        &body_row,
-                        table_range,
-                        column_count,
-                    ));
-                }
-
-                line_index = body_line_index;
+        let source = inline.source;
+        let start = inline.source_range.start;
+        let mut pos = 0;
+        let mut search = 0;
+        while let Some(i) = find_unescaped_byte(source, b'[', search, source.len()) {
+            search = i + 1;
+            let Some(mid) = find_unescaped_byte(source, b']', search, source.len()) else {
+                break;
+            };
+            if source.as_bytes().get(mid + 1) != Some(&b'[') {
                 continue;
             }
-        }
-
-        if let Some((key, value)) = source
-            .trim_start()
-            .strip_prefix('[')
-            .and_then(|s| s.split_once("]:"))
-            && !key.trim().is_empty()
-            && !key.contains(['[', ']'])
-            && let Some(destination) = link_target(value.trim())
-        {
-            definitions
-                .entry(key.trim().to_lowercase())
-                .or_insert(destination);
-            lines.push(literal_line(range, source));
-        } else {
-            if source.contains("][") {
-                candidates.push(lines.len());
+            let Some(end) = find_unescaped_byte(source, b']', mid + 2, source.len()) else {
+                break;
+            };
+            let label = &source[search..mid];
+            let id = &source[mid + 2..end];
+            let key = if id.is_empty() { label } else { id };
+            let Some(&dest) = definitions.get(&key.trim().to_lowercase()) else {
+                continue;
+            };
+            let image = i > pos && source.as_bytes()[i - 1] == b'!' && !is_escaped(source, i - 1);
+            if label.contains('[') || (label.is_empty() && !image) {
+                continue;
             }
-            lines.push(project_normal_line(range, source));
+            let opening = i - usize::from(image);
+            push_text_inline(&mut output, source, start, pos, opening, inline.style);
+            let span = LinkSpan {
+                image,
+                opening_start: opening,
+                label_end: mid,
+                closing_start: end,
+            };
+            push_link_inline_with_style(&mut output, source, start, span, inline.style, None);
+            line.references.push((start + search, dest));
+            pos = end + 1;
+            search = pos;
         }
-        line_index += 1;
+        push_text_inline(&mut output, source, start, pos, source.len(), inline.style);
     }
-
-    let mut references = std::collections::HashMap::new();
-    if !definitions.is_empty() {
-        for index in candidates {
-            let line = &mut lines[index];
-            let mut output = Vec::new();
-            for inline in std::mem::take(&mut line.inlines) {
-                if inline.kind != MarkdownInline::Text || inline.style_markers.is_some() {
-                    output.push(inline);
-                    continue;
-                }
-                let source = inline.source;
-                let start = inline.source_range.start;
-                let mut pos = 0;
-                let mut search = 0;
-                while let Some(i) = find_unescaped_byte(source, b'[', search, source.len()) {
-                    search = i + 1;
-                    let Some(mid) = find_unescaped_byte(source, b']', search, source.len()) else {
-                        break;
-                    };
-                    if source.as_bytes().get(mid + 1) != Some(&b'[') {
-                        continue;
-                    }
-                    let Some(end) = find_unescaped_byte(source, b']', mid + 2, source.len()) else {
-                        break;
-                    };
-                    let label = &source[search..mid];
-                    let id = &source[mid + 2..end];
-                    let key = if id.is_empty() { label } else { id };
-                    let Some(&dest) = definitions.get(&key.trim().to_lowercase()) else {
-                        continue;
-                    };
-                    let image =
-                        i > pos && source.as_bytes()[i - 1] == b'!' && !is_escaped(source, i - 1);
-                    if label.contains('[') || (label.is_empty() && !image) {
-                        continue;
-                    }
-                    let opening = i - usize::from(image);
-                    push_text_inline(&mut output, source, start, pos, opening, inline.style);
-                    let span = LinkSpan {
-                        image,
-                        opening_start: opening,
-                        label_end: mid,
-                        closing_start: end,
-                    };
-                    push_link_inline_with_style(
-                        &mut output,
-                        source,
-                        start,
-                        span,
-                        inline.style,
-                        None,
-                    );
-                    references.insert(start + search, dest);
-                    pos = end + 1;
-                    search = pos;
-                }
-                push_text_inline(&mut output, source, start, pos, source.len(), inline.style);
-            }
-            line.inlines = output;
-        }
-    }
-    MarkdownProjection { lines, references }
+    line.inlines = output;
 }
 
 fn document_line(document: &Document, line_index: usize) -> (TextRange, &str) {
@@ -1402,18 +1241,12 @@ fn document_line(document: &Document, line_index: usize) -> (TextRange, &str) {
     (range, &document.text()[range.start..range.end])
 }
 
-fn project_normal_line<'a>(range: TextRange, source: &'a str) -> ProjectedLine<'a> {
+fn project_normal_line<'a>(
+    range: TextRange,
+    source: &'a str,
+    kind: MarkdownLine,
+) -> ProjectedLine<'a> {
     let quote = blockquote_content_start(source).unwrap_or(0);
-    let kind = if quote > 0
-        && let Some(item) = crate::list_item(&source[quote..])
-    {
-        MarkdownLine::ListItem {
-            marker: item.marker,
-            task: item.task,
-        }
-    } else {
-        classify_line(source)
-    };
     let content_start = match kind {
         MarkdownLine::Heading { .. } => heading_content_start(source).unwrap_or(0),
         MarkdownLine::HorizontalRule => 0,
@@ -1446,6 +1279,7 @@ fn project_normal_line<'a>(range: TextRange, source: &'a str) -> ProjectedLine<'
     };
 
     ProjectedLine {
+        references: Vec::new(),
         range,
         marker_range,
         code_block_range: None,
@@ -1465,6 +1299,7 @@ fn project_code_block_line<'a>(
     code_block_range: TextRange,
 ) -> ProjectedLine<'a> {
     ProjectedLine {
+        references: Vec::new(),
         range,
         marker_range,
         code_block_range: Some(code_block_range),
@@ -1533,6 +1368,7 @@ fn project_table_line<'a>(
         }
     }
     ProjectedLine {
+        references: Vec::new(),
         range,
         marker_range: None,
         code_block_range: None,
@@ -1580,7 +1416,6 @@ struct CodeFence {
     marker: CodeFenceMarker,
     marker_len: usize,
     marker_range: TextRange,
-    line_range: TextRange,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1663,7 +1498,6 @@ fn code_fence(
         marker,
         marker_len,
         marker_range: TextRange::new(line_start + indent, line_start + indent + marker_len),
-        line_range: TextRange::new(line_start, line_start + source.len()),
     })
 }
 

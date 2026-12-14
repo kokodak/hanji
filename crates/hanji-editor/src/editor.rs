@@ -2,7 +2,7 @@ use hanji_core::{
     Document, EditError, EditorCommand as CoreCommand, Selection, TextEdit, Transaction,
 };
 use hanji_markdown::{
-    ListIndentDirection, MarkdownCommand, MarkdownLine, MarkdownProjection,
+    ListIndentDirection, MarkdownCommand, MarkdownIndex, MarkdownLine, MarkdownProjection,
     blockquote_newline_edit_for_line, execute_markdown_command, list_indent_edit,
     list_newline_edit_for_line, marker_autocomplete_edit, marker_skip_offset, project_document,
     table_cell_at_offset, table_cell_line_start_for_offset, table_line_break_delete_edit,
@@ -22,22 +22,12 @@ pub struct Heading {
     pub offset: usize,
 }
 
-// The projection borrows the same immutable text as the live editor, without its undo history.
-self_cell::self_cell!(
-    struct ProjectionCache {
-        owner: Document,
-        #[covariant]
-        dependent: MarkdownProjection,
-    }
-    impl {Debug}
-);
-
 /// The standard, platform-independent Hanji editor.
 #[derive(Debug)]
 pub struct Editor {
     document: Document,
     source_mode: bool,
-    projection_cache: std::sync::OnceLock<ProjectionCache>,
+    projection_cache: std::sync::OnceLock<MarkdownIndex>,
     group: Option<(TextInputMode, TextRange)>,
     selection: TextSelection,
 }
@@ -401,20 +391,15 @@ impl Editor {
         }
     }
 
-    /// Reuse a projection until the source or display mode changes. Selection
-    /// determines which markers to reveal when the caller visits each line.
-    pub fn cached_projection(&self) -> &MarkdownProjection<'_> {
+    /// Read individual rows without expanding inline syntax in unrelated paragraphs.
+    pub fn projection_index(&self) -> &MarkdownIndex {
         self.projection_cache
-            .get_or_init(|| {
-                ProjectionCache::new(self.document.snapshot(), |document| {
-                    if self.source_mode {
-                        hanji_markdown::project_source(document)
-                    } else {
-                        project_document(document)
-                    }
-                })
-            })
-            .borrow_dependent()
+            .get_or_init(|| MarkdownIndex::new(&self.document, self.source_mode))
+    }
+
+    /// Materialize the complete snapshot for whole-document commands.
+    pub fn cached_projection(&self) -> &MarkdownProjection<'_> {
+        self.projection_index().complete()
     }
 
     pub fn can_undo(&self) -> bool {

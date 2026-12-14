@@ -2366,7 +2366,6 @@ version = "0.1.2"
 dependencies = [
  "hanji-core",
  "hanji-markdown",
- "self_cell",
  "unicode-segmentation",
 ]
 
@@ -2375,6 +2374,7 @@ name = "hanji-markdown"
 version = "0.1.2"
 dependencies = [
  "hanji-core",
+ "self_cell",
 ]
 
 [[package]]

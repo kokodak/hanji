@@ -30,8 +30,8 @@ pub use line::{
     list_item_content_start,
 };
 pub use projection::{
-    MarkdownInline, MarkdownLinkRanges, MarkdownMarkerRanges, MarkdownProjection, ProjectedInline,
-    ProjectedInlineStyle, ProjectedLine, ProjectedSegment, ProjectedSegmentKind,
+    MarkdownIndex, MarkdownInline, MarkdownLinkRanges, MarkdownMarkerRanges, MarkdownProjection,
+    ProjectedInline, ProjectedInlineStyle, ProjectedLine, ProjectedSegment, ProjectedSegmentKind,
     ProjectedTableCell, ProjectedVisibleSegment, VisibleOffsetAffinity, link_target,
     project_document, project_source,
 };

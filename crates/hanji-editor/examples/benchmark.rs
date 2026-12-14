@@ -44,7 +44,7 @@ fn main() {
         let pos = editor.line_range(middle).unwrap().start + 5;
         editor.set_selection(TextSelection::caret(pos)).unwrap();
         let read_window = |editor: &Editor| {
-            let projection = editor.cached_projection();
+            let projection = editor.projection_index();
             for index in middle - 50..middle + 50 {
                 black_box(projection.line(index).unwrap());
             }

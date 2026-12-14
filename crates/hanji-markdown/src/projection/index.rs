@@ -1,0 +1,198 @@
+//! Lazy, source-backed access for the editor. Commands that need the complete
+//! document use the same block classification and inline projection functions.
+use super::*;
+use std::sync::OnceLock;
+
+struct Index<'a> {
+    document: &'a Document,
+    rows: Vec<blocks::Row>,
+    definitions: HashMap<String, &'a str>,
+    images: Vec<usize>,
+}
+
+impl<'a> Index<'a> {
+    fn new(document: &'a Document, rows: Vec<blocks::Row>) -> Self {
+        let mut definitions = HashMap::new();
+        let mut images = Vec::new();
+        for (i, row) in rows.iter().enumerate() {
+            if let Some((key, destination)) = row.definition(document, i) {
+                definitions.entry(key.to_lowercase()).or_insert(destination);
+            }
+            if row.may_have_image {
+                images.push(i);
+            }
+        }
+        Self {
+            document,
+            rows,
+            definitions,
+            images,
+        }
+    }
+
+    fn project(&self, i: usize) -> ProjectedLine<'a> {
+        let mut line = self.rows[i].project(self.document, i);
+        if !self.definitions.is_empty()
+            && self.rows[i].can_reference()
+            && line.source.contains("][")
+        {
+            resolve_references(&mut line, &self.definitions);
+        }
+        line
+    }
+}
+
+pub(super) fn complete(document: &Document) -> MarkdownProjection<'_> {
+    let index = Index::new(document, blocks::index(document));
+    let lines = (0..index.rows.len()).map(|i| index.project(i)).collect();
+    MarkdownProjection { lines }
+}
+
+struct Cache<'a> {
+    index: Index<'a>,
+    lines: Vec<OnceLock<Box<ProjectedLine<'a>>>>,
+    full: OnceLock<MarkdownProjection<'a>>,
+}
+
+impl<'a> Cache<'a> {
+    fn new(document: &'a Document, rows: Vec<blocks::Row>) -> Self {
+        let lines = (0..rows.len()).map(|_| OnceLock::new()).collect();
+        Self {
+            index: Index::new(document, rows),
+            lines,
+            full: OnceLock::new(),
+        }
+    }
+
+    fn line(&self, i: usize) -> Option<&ProjectedLine<'a>> {
+        if let Some(full) = self.full.get() {
+            return full.line(i);
+        }
+        Some(
+            self.lines
+                .get(i)?
+                .get_or_init(|| Box::new(self.index.project(i))),
+        )
+    }
+
+    fn complete(&self) -> &MarkdownProjection<'a> {
+        self.full.get_or_init(|| {
+            let lines = self
+                .lines
+                .iter()
+                .enumerate()
+                .map(|(i, cell)| {
+                    cell.get()
+                        .map_or_else(|| self.index.project(i), |line| (**line).clone())
+                })
+                .collect();
+            MarkdownProjection { lines }
+        })
+    }
+}
+
+// Only expose immutable results tied to the snapshot. The lazy slots themselves
+// must stay private because they can store references into the owner.
+self_cell::self_cell!(
+    struct Snapshot {
+        owner: Document,
+        #[not_covariant]
+        dependent: Cache,
+    }
+);
+
+pub struct MarkdownIndex(Snapshot);
+
+impl std::fmt::Debug for MarkdownIndex {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MarkdownIndex")
+            .field("line_count", &self.line_count())
+            .finish()
+    }
+}
+
+impl MarkdownIndex {
+    pub fn new(document: &Document, source_mode: bool) -> Self {
+        let rows = if source_mode {
+            vec![blocks::Row::literal(); document.line_count()]
+        } else {
+            blocks::index(document)
+        };
+        Self(Snapshot::new(document.snapshot(), |owner| {
+            Cache::new(owner, rows)
+        }))
+    }
+
+    pub fn line_count(&self) -> usize {
+        self.0.borrow_owner().line_count()
+    }
+
+    pub fn line_kind(&self, index: usize) -> Option<MarkdownLine> {
+        self.0
+            .with_dependent(|_, cache| cache.index.rows.get(index).map(blocks::Row::kind))
+    }
+
+    pub fn line(&self, index: usize) -> Option<&ProjectedLine<'_>> {
+        self.0.with_dependent(|_, cache| cache.line(index))
+    }
+
+    pub fn image_lines(&self) -> impl Iterator<Item = &ProjectedLine<'_>> {
+        let rows = self.0.with_dependent(|_, cache| &cache.index.images);
+        rows.iter().filter_map(|&i| self.line(i))
+    }
+
+    pub fn complete(&self) -> &MarkdownProjection<'_> {
+        self.0.with_dependent(|_, cache| cache.complete())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn expanded(index: &MarkdownIndex) -> usize {
+        index.0.with_dependent(|_, cache| {
+            assert!(cache.full.get().is_none());
+            cache
+                .lines
+                .iter()
+                .filter(|cell| cell.get().is_some())
+                .count()
+        })
+    }
+
+    #[test]
+    fn reading_one_line_does_not_expand_unrelated_inline_syntax() {
+        let source = "Paragraph with **style** and [a link](doc.md)\n".repeat(10_000);
+        let document = Document::new(source);
+        let index = MarkdownIndex::new(&document, false);
+        assert_eq!(index.line_kind(5000), Some(MarkdownLine::Paragraph));
+        assert_eq!(index.image_lines().count(), 0);
+        assert_eq!(expanded(&index), 0);
+        let row = index.line(5000).unwrap();
+        assert_eq!(row.visible_text(), "Paragraph with style and a link");
+        assert!(std::ptr::eq(index.line(5000).unwrap(), row));
+        assert!(index.line(index.line_count()).is_none());
+        assert_eq!(expanded(&index), 1);
+    }
+
+    #[test]
+    fn lazy_reads_and_full_projection_agree_on_reference_and_literal_blocks() {
+        let document = Document::new(
+            "![a][id]\n<!--\n![b](hidden.png)\n-->\n```md\n![c][id]\n```\n| A | B |\n| --- | --- |\n| x | ![](cell.png) |\n[id]: first.png\n[id]: second.png\n",
+        );
+        let index = MarkdownIndex::new(&document, false);
+        let images: Vec<_> = index.image_lines().collect();
+        assert_eq!(images.len(), 2);
+        assert_eq!(images[0].reference_destination(2), Some("first.png"));
+        assert_eq!(expanded(&index), 2);
+        let fresh = project_document(&document);
+        for i in (0..index.line_count()).rev() {
+            assert_eq!(index.line(i), fresh.line(i));
+        }
+        assert_eq!(index.complete(), &fresh);
+        let literal = MarkdownIndex::new(&document, true);
+        assert_eq!(literal.image_lines().count(), 0);
+        assert_eq!(literal.complete(), &project_source(&document));
+    }
+}
