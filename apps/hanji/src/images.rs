@@ -212,7 +212,10 @@ impl Hanji {
             window.focus(&self.focus_handle);
             self.marked_range = None;
             self.apply_text_input(
-                TextInput::literal(images.join("\n")).replacing(TextRange::caret(range.start)),
+                TextInput::literal(
+                    images.join(hanji_core::line_ending(self.session.editor().source())),
+                )
+                .replacing(TextRange::caret(range.start)),
                 "Could not insert images.",
                 window,
                 cx,

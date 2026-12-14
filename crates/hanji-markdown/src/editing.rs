@@ -92,7 +92,7 @@ pub fn list_indent_edit(
     let mut edits = Vec::new();
     let mut fence = None;
     for line_range in selected_list_line_ranges(text, range) {
-        let source = &text[line_range.start..line_range.end];
+        let source = text[line_range.start..line_range.end].trim_end_matches('\r');
         let content = if let Some(CodeFence { marker, marker_len }) = fence {
             if is_closing_code_fence(source, marker, marker_len) {
                 fence = None;
@@ -317,8 +317,9 @@ fn wrap_selection_with_fence(
     marker: &str,
 ) -> Option<(Range<usize>, String, Range<usize>)> {
     let selected = text.get(range.clone())?;
-    let prefix = format!("{marker}\n");
-    let suffix = format!("\n{marker}");
+    let eol = hanji_core::line_ending(text);
+    let prefix = format!("{marker}{eol}");
+    let suffix = format!("{eol}{marker}");
     let replacement = format!("{prefix}{selected}{suffix}");
     let selection_start = range.start + prefix.len();
     let selection_end = selection_start + selected.len();
@@ -350,8 +351,9 @@ fn code_fence_autocomplete_edit(
         _ => return None,
     };
     let indent = fence_indent_for_pending_prefix(line_prefix, pending_prefix)?;
-    let replacement = format!("{new_text}\n\n{indent}{closing_marker}");
-    let caret = range.start + new_text.len() + "\n".len();
+    let eol = hanji_core::line_ending(text);
+    let replacement = format!("{new_text}{eol}{eol}{indent}{closing_marker}");
+    let caret = range.start + new_text.len() + eol.len();
 
     Some((range.clone(), replacement, caret..caret))
 }
@@ -465,7 +467,7 @@ fn has_unclosed_code_fence_before(text: &str, offset: usize) -> bool {
     };
     let mut open_fence: Option<CodeFence> = None;
 
-    for line in prefix.split('\n') {
+    for line in prefix.lines() {
         if let Some(fence) = open_fence {
             if is_closing_code_fence(line, fence.marker, fence.marker_len) {
                 open_fence = None;
@@ -563,7 +565,13 @@ fn line_bounds_for_offset(text: &str, offset: usize) -> (usize, usize) {
         .find('\n')
         .map_or(text.len(), |index| offset + index);
 
-    (line_start, line_end)
+    let end =
+        if line_end > offset && line_end < text.len() && text.as_bytes()[line_end - 1] == b'\r' {
+            line_end - 1
+        } else {
+            line_end
+        };
+    (line_start, end)
 }
 
 fn next_list_item_marker_text(

@@ -226,7 +226,10 @@ impl Editor {
                 self.document.execute(CoreCommand::DeleteForward)?;
             }
             Command::InsertNewline if self.source_mode => {
-                self.document.execute(CoreCommand::insert_text("\n"))?;
+                self.document
+                    .execute(CoreCommand::insert_text(hanji_core::line_ending(
+                        self.source(),
+                    )))?;
             }
             Command::Indent if self.source_mode && self.selection.range().is_empty() => {
                 self.document.execute(CoreCommand::insert_text("\t"))?;
@@ -484,6 +487,7 @@ impl Editor {
         let range = self.selection.range();
         let source_range = range.start..range.end;
 
+        let eol = hanji_core::line_ending(self.source());
         let table_edit = {
             let projection = project_document(&self.document);
             let index = self.document.line_index_at_offset(range.start)?;
@@ -501,7 +505,7 @@ impl Editor {
             if matches!(line.kind, MarkdownLine::CodeBlock { .. }) {
                 let prefix = &self.source()[line.range.start..range.start];
                 let indent = &prefix[..prefix.len() - prefix.trim_start_matches([' ', '\t']).len()];
-                let replacement = format!("\n{indent}");
+                let replacement = format!("{eol}{indent}");
                 let caret = range.start + replacement.len();
                 return self.apply_replacement(source_range, replacement, caret..caret);
             }
@@ -526,12 +530,18 @@ impl Editor {
             blockquote_newline_edit_for_line(line_source, line_range, &source_range)
                 .or_else(|| list_newline_edit_for_line(line_source, line_range, &source_range))
         {
-            self.apply_replacement(range, replacement, selection_after)?;
+            if let Some(rest) = replacement.strip_prefix('\n') {
+                let text = format!("{eol}{rest}");
+                let caret = range.start + text.len();
+                self.apply_replacement(range, text, caret..caret)?;
+            } else {
+                self.apply_replacement(range, replacement, selection_after)?;
+            }
             return Ok(());
         }
 
-        let caret = range.start + "\n".len();
-        self.apply_replacement(source_range, "\n".to_string(), caret..caret)?;
+        let caret = range.start + eol.len();
+        self.apply_replacement(source_range, eol.to_string(), caret..caret)?;
         Ok(())
     }
 
@@ -749,6 +759,21 @@ mod tests {
             assert_eq!(e.source(), format!("{source}**note**"));
             assert_eq!(e.selection().head(), e.len());
         }
+    }
+
+    #[test]
+    fn crlf_documents_preserve_fences_lists_and_generated_line_endings() {
+        let mut e = Editor::new("```py\r\n**literal**\r\n```\r\n- one");
+        assert_eq!(e.projection().lines()[1].visible_text(), "**literal**");
+        e.set_selection(TextSelection::caret(e.len())).unwrap();
+        e.execute(Command::InsertNewline).unwrap();
+        assert!(e.source().ends_with("- one\r\n- "));
+        e.execute(Command::InsertNewline).unwrap();
+        e.replace_text(TextInput::typing("```")).unwrap();
+        assert!(e.source().ends_with("\r\n```\r\n\r\n```"));
+        e.set_source_mode(true);
+        e.execute(Command::InsertNewline).unwrap();
+        assert!(e.source().ends_with("\r\n```\r\n\r\n\r\n```"));
     }
 
     #[test]

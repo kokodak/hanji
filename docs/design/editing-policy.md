@@ -46,6 +46,8 @@ Autocomplete is a convenience over source. It must not normalize unrelated Markd
 
 ## Structural Newline Policy
 
+Generated newlines follow the first line ending in the document (LF or CRLF), defaulting to LF. Neither byte of CRLF is part of the projected line. Pasted source keeps its own line endings.
+
 - A non-empty blockquote continues with the same marker.
 - An empty blockquote marker exits the blockquote.
 - A non-empty list item continues with the corresponding marker.

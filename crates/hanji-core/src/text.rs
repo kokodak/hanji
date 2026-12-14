@@ -31,7 +31,14 @@ impl TextBuffer {
     }
 
     pub fn line_range(&self, line_index: usize) -> Option<TextRange> {
-        self.line_index.line_range(self.text.len(), line_index)
+        let mut range = self.line_index.line_range(self.text.len(), line_index)?;
+        if range.end < self.len()
+            && range.end > range.start
+            && self.text.as_bytes()[range.end - 1] == b'\r'
+        {
+            range.end -= 1;
+        }
+        Some(range)
     }
 
     pub fn line_index_at_offset(&self, offset: usize) -> Result<usize, EditError> {
@@ -443,6 +450,15 @@ fn nearest_boundary(previous: usize, next: usize, offset: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crlf_is_one_boundary_and_neither_byte_is_line_content() {
+        let buffer = TextBuffer::new("one\r\n\r\ntwo");
+        assert_eq!(buffer.line_range(0), Some(TextRange::new(0, 3)));
+        assert_eq!(buffer.line_range(1), Some(TextRange::caret(5)));
+        assert_eq!(buffer.next_grapheme_offset(3), Ok(Some(5)));
+        assert_eq!(buffer.previous_grapheme_offset(5), Ok(Some(3)));
+    }
 
     #[test]
     fn reports_line_ranges_without_newlines() {
