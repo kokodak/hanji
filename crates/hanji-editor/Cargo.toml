@@ -7,4 +7,5 @@ authors.workspace = true
 
 [dependencies]
 hanji-core.workspace = true
+unicode-segmentation.workspace = true
 hanji-markdown.workspace = true

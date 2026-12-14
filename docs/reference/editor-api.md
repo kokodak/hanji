@@ -41,6 +41,8 @@ Primary read methods:
 pub fn source(&self) -> &str;
 pub fn len(&self) -> usize;
 pub fn is_empty(&self) -> bool;
+pub fn find_all(&self, query: &str) -> Vec<TextRange>;
+pub fn replace_all_input(&self, query: &str, replacement: &str) -> Option<TextInput>;
 pub fn selected_source(&self) -> Option<&str>;
 pub const fn selection(&self) -> TextSelection;
 pub fn source_mode(&self) -> bool;

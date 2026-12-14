@@ -44,6 +44,56 @@ impl Editor {
         self.document.is_empty()
     }
 
+    /// Non-overlapping, case-sensitive matches aligned to complete graphemes.
+    pub fn find_all(&self, query: &str) -> Vec<TextRange> {
+        use unicode_segmentation::UnicodeSegmentation;
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let mut boundaries = self
+            .source()
+            .grapheme_indices(true)
+            .map(|(i, _)| i)
+            .chain(std::iter::once(self.len()))
+            .peekable();
+        let mut boundary = |offset| {
+            while boundaries.peek().is_some_and(|&i| i < offset) {
+                boundaries.next();
+            }
+            boundaries.peek() == Some(&offset)
+        };
+        self.source()
+            .match_indices(query)
+            .filter_map(|(start, _)| {
+                let end = start + query.len();
+                (boundary(start) && boundary(end)).then_some(TextRange::new(start, end))
+            })
+            .collect()
+    }
+
+    /// Plan one undoable literal replacement without rescanning inserted text.
+    pub fn replace_all_input(&self, query: &str, replacement: &str) -> Option<TextInput> {
+        let matches = self.find_all(query);
+        let first = matches.first()?.start;
+        let mut result = String::new();
+        let mut pos = 0;
+        for r in matches {
+            result.push_str(&self.source()[pos..r.start]);
+            result.push_str(replacement);
+            pos = r.end;
+        }
+        result.push_str(&self.source()[pos..]);
+        let offset = first + replacement.len();
+        let caret = hanji_core::TextBuffer::new(&result)
+            .nearest_grapheme_offset(offset)
+            .ok()?;
+        Some(
+            TextInput::literal(result)
+                .replacing(TextRange::new(0, self.len()))
+                .selecting_after(TextSelection::caret(caret)),
+        )
+    }
+
     pub fn selected_source(&self) -> Option<&str> {
         let range = self.selection.range();
         if range.is_empty() {
@@ -524,6 +574,19 @@ struct State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn find_and_replace_uses_literal_grapheme_safe_source_matches() {
+        let source = "a\u{301} a [a](./a)";
+        let mut e = Editor::new(source);
+        assert!(e.find_all("").is_empty());
+        assert_eq!(e.find_all("a").len(), 3);
+        e.replace_text(e.replace_all_input("a", "**a**").unwrap())
+            .unwrap();
+        assert_eq!(e.source(), "a\u{301} **a** [**a**](./**a**)");
+        e.execute(Command::Undo).unwrap();
+        assert_eq!(e.source(), source);
+    }
 
     #[test]
     fn source_mode_exposes_every_line_without_implicit_edits() {

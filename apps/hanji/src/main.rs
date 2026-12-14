@@ -1,7 +1,9 @@
 mod closing;
 mod editing;
 mod external;
+mod field;
 mod file_browser;
+mod finder;
 mod renderer;
 mod session;
 mod snapshot;
@@ -350,6 +352,12 @@ fn configure_app_actions(cx: &mut App) {
         KeyBinding::new("cmd-i", ToggleItalic, None),
         KeyBinding::new("cmd-e", ToggleCode, None),
         KeyBinding::new("cmd-k", InsertLink, None),
+        KeyBinding::new("cmd-f", Find, None),
+        KeyBinding::new("cmd-alt-f", FindReplace, None),
+        KeyBinding::new("cmd-g", FindNext, None),
+        KeyBinding::new("cmd-shift-g", FindPrevious, None),
+        KeyBinding::new("shift-enter", FindPrevious, None),
+        KeyBinding::new("escape", CloseSearch, None),
         KeyBinding::new("cmd-shift-m", ToggleSource, None),
         KeyBinding::new("cmd-shift-e", ToggleFileBrowser, None),
         KeyBinding::new("cmd-a", SelectAll, None),
@@ -416,6 +424,13 @@ actions!(
         ToggleItalic,
         ToggleCode,
         InsertLink,
+        Find,
+        FindReplace,
+        FindNext,
+        FindPrevious,
+        CloseSearch,
+        ReplaceOne,
+        ReplaceAll,
         ToggleSource,
         ToggleFileBrowser,
         OpenFolder,
@@ -442,6 +457,7 @@ const OPEN_MARKDOWN_FILE_REQUIRED_MESSAGE: &str = "Only Markdown files can be op
 struct Hanji {
     focus_handle: FocusHandle,
     session: DocumentSession,
+    search: Option<finder::Search>,
     closing: bool,
     marked_range: Option<Range<usize>>,
     last_lines: Vec<LineSnapshot>,
@@ -481,6 +497,7 @@ impl Hanji {
             focus_handle: cx.focus_handle(),
             last_edited_at: document_modified_time(session.path()),
             session,
+            search: None,
             closing: false,
             marked_range: None,
             last_lines: Vec::new(),
@@ -710,6 +727,9 @@ impl Hanji {
     }
 
     fn newline(&mut self, _: &Newline, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search_enter(window, cx) {
+            return;
+        }
         self.apply_editor_command(
             EditorCommand::InsertNewline,
             "Could not insert a new line.",
@@ -914,6 +934,9 @@ impl Hanji {
     }
 
     fn indent_list(&mut self, _: &IndentList, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search_tab(window, cx) {
+            return;
+        }
         self.apply_editor_command(
             EditorCommand::Indent,
             "Could not indent the list.",
@@ -923,6 +946,9 @@ impl Hanji {
     }
 
     fn outdent_list(&mut self, _: &OutdentList, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search_tab(window, cx) {
+            return;
+        }
         self.apply_editor_command(
             EditorCommand::Outdent,
             "Could not outdent the list.",
@@ -1853,6 +1879,7 @@ impl Hanji {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.search = None;
         self.session = session;
         self.welcome_visible = false;
         self.marked_range = None;
@@ -2755,6 +2782,13 @@ impl Render for Hanji {
             .on_action(cx.listener(Self::toggle_italic))
             .on_action(cx.listener(Self::toggle_code))
             .on_action(cx.listener(Self::insert_link))
+            .on_action(cx.listener(Self::open_find))
+            .on_action(cx.listener(Self::open_replace))
+            .on_action(cx.listener(Self::find_next))
+            .on_action(cx.listener(Self::find_previous))
+            .on_action(cx.listener(Self::close_search))
+            .on_action(cx.listener(Self::replace_one))
+            .on_action(cx.listener(Self::replace_all))
             .on_action(cx.listener(Self::toggle_source))
             .on_action(cx.listener(Self::toggle_file_browser))
             .on_action(cx.listener(Self::open_folder))
@@ -2808,6 +2842,9 @@ impl Render for Hanji {
                     .w_full()
                     .bg(rgb(APP_DIVIDER_COLOR)),
             )
+            .when(self.search.is_some(), |root| {
+                root.child(self.render_search(cx))
+            })
             .child(body)
     }
 }

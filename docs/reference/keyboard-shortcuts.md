@@ -15,6 +15,20 @@ Shortcuts currently wired up in [`apps/hanji/src/main.rs`](../../apps/hanji/src/
 | Close document | ⌘ W |
 | Quit | ⌘ Q |
 
+## Find and Replace
+
+| Action | Shortcut |
+| --- | --- |
+| Find in source | ⌘ F |
+| Find and replace | ⌘ Option F |
+| Next match | ⌘ G or Enter in Find |
+| Previous match | ⌘ Shift G or Shift Enter |
+| Switch fields | Tab or Shift Tab |
+| Replace current and advance | Enter in Replace |
+| Close search | Escape |
+
+Search is literal and case-sensitive. Matches wrap at both ends and include hidden Markdown. Replace All is one undo step.
+
 ## Formatting
 
 | Action | Shortcut |
