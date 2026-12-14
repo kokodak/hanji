@@ -1,4 +1,4 @@
-use unicode_segmentation::UnicodeSegmentation;
+use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextBuffer {
@@ -123,6 +123,12 @@ impl TextBuffer {
     pub fn apply_edits(&mut self, edits: &[TextEdit]) -> Result<(), EditError> {
         validate_edits(&self.text, edits)?;
 
+        if let [edit] = edits {
+            self.line_index.replace(edit);
+            self.text
+                .replace_range(edit.range.start..edit.range.end, &edit.text);
+            return Ok(());
+        }
         let mut edits = edits.to_vec();
         edits.sort_by_key(|edit| edit.range.start);
 
@@ -225,6 +231,19 @@ struct LineIndex {
 }
 
 impl LineIndex {
+    fn replace(&mut self, edit: &TextEdit) {
+        let start = edit.range.start;
+        let first = self.line_starts.partition_point(|&s| s <= start);
+        let last = self.line_starts.partition_point(|&s| s <= edit.range.end);
+        if edit.text.len() != edit.range.len() {
+            for offset in &mut self.line_starts[last..] {
+                *offset = *offset - edit.range.len() + edit.text.len();
+            }
+        }
+        let new_starts = edit.text.match_indices('\n').map(|(i, _)| start + i + 1);
+        self.line_starts.splice(first..last, new_starts);
+    }
+
     fn new(text: &str) -> Self {
         let mut line_starts = vec![0];
 
@@ -296,10 +315,9 @@ fn validate_range(text: &str, range: TextRange) -> Result<(), EditError> {
 }
 
 fn is_grapheme_boundary(text: &str, offset: usize) -> bool {
-    offset == text.len()
-        || text
-            .grapheme_indices(true)
-            .any(|(grapheme_offset, _)| grapheme_offset == offset)
+    GraphemeCursor::new(offset, text.len(), true)
+        .is_boundary(text, 0)
+        .unwrap_or(false)
 }
 
 fn previous_grapheme_offset(text: &str, offset: usize) -> Option<usize> {
@@ -309,7 +327,7 @@ fn previous_grapheme_offset(text: &str, offset: usize) -> Option<usize> {
 
     text[..offset]
         .grapheme_indices(true)
-        .last()
+        .next_back()
         .map(|(offset, _)| offset)
 }
 
@@ -401,7 +419,7 @@ fn word_range_at_offset(text: &str, offset: usize) -> Option<TextRange> {
 }
 
 fn previous_grapheme(text: &str, offset: usize) -> Option<(usize, &str)> {
-    text[..offset].grapheme_indices(true).last()
+    text[..offset].grapheme_indices(true).next_back()
 }
 
 fn current_grapheme(text: &str, offset: usize) -> Option<(usize, &str)> {
@@ -422,21 +440,21 @@ fn nearest_grapheme_offset(text: &str, offset: usize) -> usize {
         return text.len();
     }
 
-    let mut previous = 0;
-
-    for (boundary, _) in text.grapheme_indices(true) {
-        if boundary == offset {
-            return offset;
-        }
-
-        if boundary > offset {
-            return nearest_boundary(previous, boundary, offset);
-        }
-
-        previous = boundary;
+    let mut pos = offset;
+    while !text.is_char_boundary(pos) {
+        pos -= 1;
     }
-
-    nearest_boundary(previous, text.len(), offset)
+    if pos == offset && is_grapheme_boundary(text, pos) {
+        return pos;
+    }
+    let mut cursor = GraphemeCursor::new(pos, text.len(), true);
+    let previous = if is_grapheme_boundary(text, pos) {
+        pos
+    } else {
+        cursor.prev_boundary(text, 0).ok().flatten().unwrap_or(0)
+    };
+    let next = next_grapheme_offset(text, previous).unwrap_or(text.len());
+    nearest_boundary(previous, next, offset)
 }
 
 fn nearest_boundary(previous: usize, next: usize, offset: usize) -> usize {
@@ -450,6 +468,41 @@ fn nearest_boundary(previous: usize, next: usize, offset: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn incremental_index_matches_rebuild_for_every_ascii_edit() {
+        let source = "a\r\nb\ncd\n";
+        for start in 0..=source.len() {
+            for end in start..=source.len() {
+                for value in ["", "x", "\n", "ab\r\n\n"] {
+                    let mut text = TextBuffer::new(source);
+                    if text
+                        .apply_edits(&[TextEdit::replace(TextRange::new(start, end), value)])
+                        .is_ok()
+                    {
+                        assert_eq!(text, TextBuffer::new(text.as_str()));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cursor_matches_unicode_segmentation_at_all_offsets() {
+        let text = "a\u{301} 👩‍💻 🇫🇷 🏳️‍🌈 \r\n \u{1100}\u{1161}!";
+        let boundaries: Vec<_> = text
+            .grapheme_indices(true)
+            .map(|(i, _)| i)
+            .chain([text.len()])
+            .collect();
+        for i in 0..=text.len() {
+            let nearest = boundaries.iter().min_by_key(|b| b.abs_diff(i)).unwrap();
+            assert_eq!(nearest_grapheme_offset(text, i), *nearest);
+            if text.is_char_boundary(i) {
+                assert_eq!(is_grapheme_boundary(text, i), boundaries.contains(&i));
+            }
+        }
+    }
 
     #[test]
     fn crlf_is_one_boundary_and_neither_byte_is_line_content() {

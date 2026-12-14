@@ -305,7 +305,7 @@ impl Editor {
         }
 
         if let Some(item) = old_item
-            && self.source() != before.source
+            && !self.document.same_text(&before.source)
         {
             let removed_line = self.document.line_count() < old_count;
             if removed_line
@@ -682,13 +682,13 @@ impl Editor {
 
     fn state(&self) -> State {
         State {
-            source: self.source().to_string(),
+            source: self.document.snapshot(),
             selection: self.selection,
         }
     }
 
     fn update_since(&self, before: State) -> Update {
-        let text_changed = self.source() != before.source;
+        let text_changed = !self.document.same_text(&before.source);
         Update::new(
             text_changed,
             self.selection != before.selection,
@@ -699,7 +699,7 @@ impl Editor {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct State {
-    source: String,
+    source: Document,
     selection: TextSelection,
 }
 

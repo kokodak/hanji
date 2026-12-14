@@ -1,8 +1,9 @@
 use crate::{EditError, Selection, TextBuffer, TextPosition, TextRange, Transaction};
+use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Document {
-    buffer: TextBuffer,
+    buffer: Arc<TextBuffer>,
     selection: Selection,
     undo_stack: Vec<HistoryEntry>,
     redo_stack: Vec<HistoryEntry>,
@@ -11,11 +12,25 @@ pub struct Document {
 impl Document {
     pub fn new(text: impl Into<String>) -> Self {
         Self {
-            buffer: TextBuffer::new(text),
+            buffer: Arc::new(TextBuffer::new(text)),
             selection: Selection::caret(0),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
         }
+    }
+
+    /// Share the immutable buffer without retaining editor history.
+    pub fn snapshot(&self) -> Self {
+        Self {
+            buffer: self.buffer.clone(),
+            selection: self.selection.clone(),
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+        }
+    }
+
+    pub fn same_text(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.buffer, &other.buffer) || self.text() == other.text()
     }
 
     pub fn text(&self) -> &str {
@@ -89,7 +104,7 @@ impl Document {
     }
 
     pub fn replace_all(&mut self, text: impl Into<String>) {
-        self.buffer.replace_all(text);
+        self.buffer = Arc::new(TextBuffer::new(text));
         self.selection = Selection::caret(0);
         self.undo_stack.clear();
         self.redo_stack.clear();
@@ -111,7 +126,7 @@ impl Document {
         let before_selection = self.selection.clone();
         let mut after_text = self.buffer.clone();
 
-        after_text.apply_edits(&edits)?;
+        Arc::make_mut(&mut after_text).apply_edits(&edits)?;
 
         let selection_after = selection_after.unwrap_or_else(|| self.selection.clone());
         selection_after.validate_for_buffer(&after_text)?;
@@ -181,9 +196,9 @@ pub enum DocumentChange {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct HistoryEntry {
-    before_text: TextBuffer,
+    before_text: Arc<TextBuffer>,
     before_selection: Selection,
-    after_text: TextBuffer,
+    after_text: Arc<TextBuffer>,
     after_selection: Selection,
 }
 
