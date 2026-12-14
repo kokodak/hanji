@@ -101,7 +101,10 @@ self_cell::self_cell!(
     }
 );
 
-pub struct MarkdownIndex(Snapshot);
+pub struct MarkdownIndex {
+    snapshot: Snapshot,
+    source_mode: bool,
+}
 
 impl std::fmt::Debug for MarkdownIndex {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -118,31 +121,50 @@ impl MarkdownIndex {
         } else {
             blocks::index(document)
         };
-        Self(Snapshot::new(document.snapshot(), |owner| {
-            Cache::new(owner, rows)
-        }))
+        Self::from_rows(document, rows, source_mode)
+    }
+
+    fn from_rows(document: &Document, rows: Vec<blocks::Row>, source_mode: bool) -> Self {
+        let snapshot = Snapshot::new(document.snapshot(), |owner| Cache::new(owner, rows));
+        Self {
+            snapshot,
+            source_mode,
+        }
+    }
+
+    /// Reuse unchanged block metadata. Borrowed inline results and reference
+    /// destinations always come from the new snapshot, even for shifted rows.
+    pub fn update(&mut self, document: &Document) {
+        if self.source_mode {
+            *self = Self::new(document, true);
+            return;
+        }
+        let (rows, _) = self.snapshot.with_dependent(|previous, cache| {
+            blocks::repair(previous, &cache.index.rows, document)
+        });
+        *self = Self::from_rows(document, rows, false);
     }
 
     pub fn line_count(&self) -> usize {
-        self.0.borrow_owner().line_count()
+        self.snapshot.borrow_owner().line_count()
     }
 
     pub fn line_kind(&self, index: usize) -> Option<MarkdownLine> {
-        self.0
+        self.snapshot
             .with_dependent(|_, cache| cache.index.rows.get(index).map(blocks::Row::kind))
     }
 
     pub fn line(&self, index: usize) -> Option<&ProjectedLine<'_>> {
-        self.0.with_dependent(|_, cache| cache.line(index))
+        self.snapshot.with_dependent(|_, cache| cache.line(index))
     }
 
     pub fn image_lines(&self) -> impl Iterator<Item = &ProjectedLine<'_>> {
-        let rows = self.0.with_dependent(|_, cache| &cache.index.images);
+        let rows = self.snapshot.with_dependent(|_, cache| &cache.index.images);
         rows.iter().filter_map(|&i| self.line(i))
     }
 
     pub fn complete(&self) -> &MarkdownProjection<'_> {
-        self.0.with_dependent(|_, cache| cache.complete())
+        self.snapshot.with_dependent(|_, cache| cache.complete())
     }
 }
 
@@ -151,7 +173,7 @@ mod tests {
     use super::*;
 
     fn expanded(index: &MarkdownIndex) -> usize {
-        index.0.with_dependent(|_, cache| {
+        index.snapshot.with_dependent(|_, cache| {
             assert!(cache.full.get().is_none());
             cache
                 .lines
@@ -174,6 +196,57 @@ mod tests {
         assert!(std::ptr::eq(index.line(5000).unwrap(), row));
         assert!(index.line(index.line_count()).is_none());
         assert_eq!(expanded(&index), 1);
+    }
+
+    #[test]
+    fn edits_match_a_fresh_parse_across_block_and_reference_boundaries() {
+        let parts = [
+            "",
+            "text",
+            "### Title",
+            "```",
+            "~~~rs",
+            "~~~",
+            "<!--",
+            "-->",
+            "<!-- -->",
+            "| A | B |",
+            "| - |",
+            "| --- | --- |",
+            "    literal",
+            "![a][id]",
+            "[id]: a.png",
+            "[id]: b.png",
+            "[site](page.md)",
+            "📝 **notes**",
+            "> - [x] item",
+            "\r",
+        ];
+        let mut seed: usize = 77;
+        let mut next = |limit| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 12) % limit
+        };
+        let mut lines = parts.to_vec();
+        let mut index = MarkdownIndex::new(&Document::new(lines.join("\n")), false);
+        for step in 0..500 {
+            let start = next(lines.len());
+            let end = (start + next(4)).min(lines.len());
+            let count = next(4);
+            lines.splice(start..end, (0..count).map(|_| parts[next(parts.len())]));
+            if lines.is_empty() {
+                lines.push("");
+            }
+            let document = Document::new(lines.join("\n"));
+            index.update(&document);
+            let expected = project_document(&document);
+            assert_eq!(index.line_count(), expected.lines().len());
+            for (i, line) in expected.lines().iter().enumerate() {
+                assert_eq!(index.line_kind(i), Some(line.kind), "step {step}");
+                assert_eq!(index.line(i), Some(line), "step {step}, row {i}");
+            }
+            assert_eq!(index.complete(), &expected);
+        }
     }
 
     #[test]

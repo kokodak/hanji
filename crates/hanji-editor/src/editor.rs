@@ -705,8 +705,8 @@ impl Editor {
 
     fn update_since(&mut self, before: State) -> Update {
         let text_changed = !self.document.same_text(&before.source);
-        if text_changed {
-            self.projection_cache.take();
+        if text_changed && let Some(index) = self.projection_cache.get_mut() {
+            index.update(&self.document);
         }
         Update::new(
             text_changed,
@@ -725,6 +725,40 @@ struct State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn indexed_rows_follow_shifted_offsets_references_undo_and_source_mode() {
+        let mut editor = Editor::new("intro\n![alt][logo]\n[logo]: a.png\n[logo]: b.png");
+        let check = |editor: &Editor, expected| {
+            let index = editor.projection_index();
+            let row = index.image_lines().next().unwrap();
+            let inline = &row.inlines[0];
+            assert_eq!(
+                row.reference_destination(inline.content_range.start),
+                Some(expected)
+            );
+            assert_eq!(row.source, &editor.source()[row.range.start..row.range.end]);
+            assert_eq!(editor.projection(), *index.complete());
+        };
+        check(&editor, "a.png");
+        editor.replace_text(TextInput::literal("new\n")).unwrap();
+        check(&editor, "a.png");
+        let first = editor.line_range(3).unwrap();
+        editor
+            .replace_text(TextInput::literal("").replacing(first))
+            .unwrap();
+        check(&editor, "b.png");
+        editor.execute(Command::Undo).unwrap();
+        check(&editor, "a.png");
+        editor.execute(Command::Redo).unwrap();
+        check(&editor, "b.png");
+        editor.set_source_mode(true);
+        assert_eq!(editor.projection_index().image_lines().count(), 0);
+        editor.replace_text(TextInput::typing("x")).unwrap();
+        assert_eq!(*editor.cached_projection(), editor.projection());
+        editor.set_source_mode(false);
+        check(&editor, "b.png");
+    }
 
     #[test]
     fn cached_projection_survives_selection_and_tracks_text_history_and_mode() {

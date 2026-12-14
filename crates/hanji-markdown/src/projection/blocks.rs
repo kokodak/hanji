@@ -111,6 +111,42 @@ pub(super) fn index(document: &Document) -> Vec<Row> {
     rows
 }
 
+/// Repair the changed blocks, including the preceding row because a table
+/// header depends on its delimiter and a table can grow by one or more rows.
+/// Comparing the snapshots also covers batched edits, undo, and IME replacement.
+pub(super) fn repair(
+    previous: &Document,
+    old: &[Row],
+    document: &Document,
+) -> (Vec<Row>, std::ops::Range<usize>) {
+    let n = document.line_count();
+    let overlap = n.min(old.len());
+    let equal = |a, b| document_line(previous, a).1 == document_line(document, b).1;
+    let prefix = (0..overlap).take_while(|&i| equal(i, i)).count();
+    let suffix = (0..overlap - prefix)
+        .take_while(|&i| equal(old.len() - 1 - i, n - 1 - i))
+        .count();
+
+    let lookbehind = prefix.saturating_sub(1);
+    let start = lookbehind - old[lookbehind].offset;
+    let mut rows = Vec::with_capacity(n);
+    rows.extend_from_slice(&old[..start]);
+    while rows.len() < n {
+        if rows.len() >= n - suffix {
+            let resume = old.len() - (n - rows.len());
+            // Both parsers must be between blocks. A changed fence, comment
+            // or table can absorb an arbitrary number of unchanged lines.
+            if old[resume].offset == 0 {
+                let repaired = start..rows.len();
+                rows.extend_from_slice(&old[resume..]);
+                return (rows, repaired);
+            }
+        }
+        append_block(document, &mut rows);
+    }
+    (rows, start..n)
+}
+
 fn append_block(document: &Document, rows: &mut Vec<Row>) {
     let start = rows.len();
     let (block, count) = read_block(document, start);
@@ -210,4 +246,46 @@ fn definition(source: &str) -> Option<(&str, &str)> {
         return None;
     }
     Some((key, link_target(value.trim())?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_local_edit_reparses_only_the_changed_and_lookbehind_lines() {
+        let before = Document::new("**text**\n".repeat(10_000));
+        let mut edited = before.text().to_owned();
+        edited.insert(before.line_range(5_000).unwrap().start, '#');
+        let after = Document::new(edited);
+        let (updated, repaired) = repair(&before, &index(&before), &after);
+        assert_eq!(repaired, 4_999..5_001);
+        assert_eq!(updated, index(&after));
+    }
+
+    #[test]
+    fn repairs_stop_at_a_shared_boundary_after_multiline_edits() {
+        let samples = [
+            ("intro\nA | B\n---|---\nx | y\nend", "A | B", "plain"),
+            ("a\nb\nc", "b", "| x |\n|---|\n| y |"),
+            ("p\n|A|\n|---|\nend", "end", "| 1 | 2 |\nend"),
+            ("p\n```rs\ncode\n```\n# title", "code", "```\nx"),
+            ("p\n~~~\ncode\n~~~\n# title", "\n~~~\n#", "\n#"),
+            ("<!--\n| a |\n|---|\n-->\nend", "<!--\n", ""),
+            ("intro\n<!--\none\n-->\nend", "-->", "end"),
+            ("intro\n<!--\none\n-->\nend", "one", "-->\n```"),
+            ("x\r\n## B\r\nlast\r\n", "x\r\n", "\n"),
+            ("x\nx\nx", "\nx", ""),
+            ("abc\n", "abc\n", ""),
+            ("", "", "x\n"),
+        ];
+        for (source, old, new) in samples {
+            let a = Document::new(source);
+            let b = Document::new(source.replacen(old, new, 1));
+            for (before, after) in [(&a, &b), (&b, &a)] {
+                let (updated, _) = repair(before, &index(before), after);
+                assert_eq!(updated, index(after), "{source:?} {old:?} {new:?}");
+            }
+        }
+    }
 }
