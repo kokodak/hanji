@@ -62,7 +62,7 @@ The semantic reveal rules are defined in [Live Preview](../design/live-preview.m
 - Selection wrapping with supported marker input.
 - Closing-marker skipping and paired Backspace cleanup.
 - Blockquote and list continuation or exit on newline.
-- Ordered-list number advancement.
+- Renumber consecutive ordered siblings on Enter, indentation changes and line deletion. A blank line starts a separate list.
 - List indentation and outdentation.
 - Task continuation as unchecked and source-backed task toggling.
 - Table-aware newline, deletion, horizontal movement, and copy behavior.

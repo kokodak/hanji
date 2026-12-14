@@ -224,6 +224,27 @@ impl Editor {
         let before = self.state();
 
         self.end_undo_group();
+        let structural = !self.source_mode
+            && matches!(
+                command,
+                Command::Indent
+                    | Command::Outdent
+                    | Command::InsertNewline
+                    | Command::DeleteBackward
+                    | Command::DeleteForward
+                    | Command::DeleteLineBackward
+            );
+        let old_range = self.selection.range();
+        let old_count = self.document.line_count();
+        let old_item = if structural {
+            let line = self
+                .document
+                .line_range(self.document.line_index_at_offset(old_range.start)?)
+                .unwrap();
+            hanji_markdown::list_item(&self.source()[line.start..line.end])
+        } else {
+            None
+        };
         match command {
             Command::DeleteBackward if self.source_mode => {
                 self.document.execute(CoreCommand::DeleteBackward)?;
@@ -283,6 +304,31 @@ impl Editor {
             }
         }
 
+        if let Some(item) = old_item
+            && self.source() != before.source
+        {
+            let removed_line = self.document.line_count() < old_count;
+            if removed_line
+                || matches!(
+                    command,
+                    Command::Indent | Command::Outdent | Command::InsertNewline
+                )
+            {
+                let first = match item.marker {
+                    hanji_markdown::MarkdownListMarker::Ordered { number, .. } if removed_line => {
+                        Some(number)
+                    }
+                    _ => None,
+                };
+                if let Some(update) = hanji_markdown::renumber_list(
+                    &self.document,
+                    self.document.selection().primary(),
+                    first,
+                ) {
+                    self.document.apply_grouped(update, true)?;
+                }
+            }
+        }
         self.sync_selection_from_document();
         Ok(self.update_since(before))
     }
@@ -1018,5 +1064,32 @@ mod pairing_tests {
             e.execute(Command::DeleteBackward).unwrap();
             assert_eq!(e.source(), "", "{keys}");
         }
+    }
+}
+
+#[cfg(test)]
+mod list_tests {
+    use super::*;
+    #[test]
+    fn renumber_siblings_in_one_undo_across_nested_items() {
+        let s = "8. a\r\n9. b\r\n  1. sub\r\n10. c\r\n\r\n7. other";
+        let mut e = Editor::new(s);
+        e.set_selection(TextSelection::caret(4)).unwrap();
+        e.execute(Command::InsertNewline).unwrap();
+        assert_eq!(
+            e.source(),
+            "8. a\r\n9. \r\n10. b\r\n  1. sub\r\n11. c\r\n\r\n7. other"
+        );
+        e.execute(Command::Undo).unwrap();
+        assert_eq!(e.source(), s);
+        let mut e = Editor::new("1) a\n2) b\n3) c");
+        e.set_selection(TextSelection::caret(9)).unwrap();
+        e.execute(Command::Indent).unwrap();
+        assert_eq!(e.source(), "1) a\n  1) b\n2) c");
+        e.execute(Command::Outdent).unwrap();
+        assert_eq!(e.source(), "1) a\n2) b\n3) c");
+        e.set_selection(TextSelection::new(5, 10)).unwrap();
+        e.execute(Command::DeleteForward).unwrap();
+        assert_eq!(e.source(), "1) a\n2) c");
     }
 }

@@ -205,13 +205,92 @@ fn transform_offset_after_edits(offset: usize, edits: &[TextEdit]) -> usize {
                 transformed += inserted_len;
             }
         } else if edit.range.end <= offset {
-            transformed -= removed_len.saturating_sub(inserted_len);
+            transformed = transformed - removed_len + inserted_len;
         } else if edit.range.start < offset {
             transformed = transformed.saturating_sub(offset - edit.range.start);
         }
     }
 
     transformed
+}
+
+/// Renumber only the contiguous list touched by a structural edit.
+pub fn renumber_list(
+    document: &hanji_core::Document,
+    changed: TextRange,
+    first: Option<u64>,
+) -> Option<hanji_core::Transaction> {
+    use crate::{MarkdownLine, project_document};
+    let projection = project_document(document);
+    let lines = projection.lines();
+    let current = document.line_index_at_offset(changed.start).ok()?;
+    let is_item = |index: usize| {
+        lines
+            .get(index)
+            .is_some_and(|l| matches!(l.kind, MarkdownLine::ListItem { .. }))
+    };
+    if !is_item(current) {
+        return None;
+    }
+    let mut start = current;
+    while start > 0 && is_item(start - 1) {
+        start -= 1;
+    }
+    let mut levels: Vec<(usize, OrderedListDelimiter, u64)> = Vec::new();
+    let mut edits = Vec::new();
+    for (index, line) in lines.iter().enumerate().skip(start) {
+        let MarkdownLine::ListItem { marker, .. } = line.kind else {
+            break;
+        };
+        let indent = list_indent_len(line.source);
+        while levels.last().is_some_and(|level| level.0 > indent) {
+            levels.pop();
+        }
+        let MarkdownListMarker::Ordered { number, delimiter } = marker else {
+            if levels.last().is_some_and(|level| level.0 == indent) {
+                levels.pop();
+            }
+            continue;
+        };
+        let expected = if levels.last().is_some_and(|level| level.0 == indent) {
+            let (_, d, n) = levels.pop().unwrap();
+            if d == delimiter { n + 1 } else { number }
+        } else if index == start && start == current {
+            first.unwrap_or(number)
+        } else if index == current && indent > 0 {
+            1
+        } else {
+            number
+        };
+        let next = if index < current || expected > 999_999_999 {
+            number
+        } else {
+            expected
+        };
+        levels.push((indent, delimiter, next));
+        if next != number {
+            let digits = line.source[indent..]
+                .bytes()
+                .take_while(u8::is_ascii_digit)
+                .count();
+            let pos = line.range.start + indent;
+            edits.push(TextEdit::replace(
+                TextRange::new(pos, pos + digits),
+                next.to_string(),
+            ));
+        }
+    }
+    if edits.is_empty() {
+        return None;
+    }
+    let after = transform_range_after_edits(&(changed.start..changed.end), &edits);
+    Some(hanji_core::Transaction::new(
+        edits,
+        Some(hanji_core::Selection::single(TextRange::new(
+            after.start,
+            after.end,
+        ))),
+    ))
 }
 
 pub fn marker_autocomplete_edit(
