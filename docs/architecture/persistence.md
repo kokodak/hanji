@@ -12,7 +12,7 @@ Hanji treats local Markdown files as durable state. Persistence is intentionally
 - a `hanji-editor::Editor`;
 - the source from the last successful save;
 - a monotonic text revision;
-- the revision observed at the last successful save.
+- whether an existing file established the baseline.
 
 The session forwards `set_selection`, `replace_text`, and `execute` to the editor. It exposes the editor only as `&Editor`, preventing callers from changing source without dirty-state tracking.
 
@@ -28,7 +28,11 @@ The revision is a monotonic notification counter. It increments for each success
 
 Opening reads the complete UTF-8 Markdown file into a new editor and establishes that source as the saved baseline.
 
-Saving performs these steps:
+Before a normal save the session compares the disk bytes with its baseline. Changes, deletion, or unexpected creation block the write. Save As allows a separate copy or a replacement explicitly confirmed in the native dialog. The comparison does not lock out concurrent writers during the subsequent atomic write.
+
+Closing a dirty window or quitting from the app prompts for Save, Cancel, or Discard. Cancellation and save errors keep the document open.
+
+Saving performs these steps.
 
 1. Copy the editor's current source.
 2. Create a unique temporary file beside the destination.
@@ -46,4 +50,4 @@ On failure, the temporary file is removed when possible and the session keeps it
 - Source editing and history belong to `hanji-editor` and lower layers.
 - Browser persistence is a future platform adapter and must not be added to `hanji-storage`.
 
-Hanji currently reads and writes the whole file. External-change detection, conflict handling, autosave, file watching, and recovery journals are not implemented and should be designed explicitly before being added.
+Hanji currently reads and writes the whole file. Continuous file watching, autosave and recovery journals are not implemented and should be designed explicitly before being added.

@@ -1,3 +1,4 @@
+mod closing;
 mod editing;
 mod external;
 mod file_browser;
@@ -275,6 +276,17 @@ fn open_editor_window(session: DocumentSession, cx: &mut App) -> Result<(), Stri
                 let mut editor = Hanji::new(session, cx);
                 editor.update_window_title(window);
                 editor.start_caret_blink(window, cx);
+                let view = cx.weak_entity();
+                window.on_window_should_close(cx, move |window, cx| {
+                    view.update(cx, |editor, cx| {
+                        if !editor.session.is_dirty() {
+                            return true;
+                        }
+                        editor.confirm_close(false, window, cx);
+                        false
+                    })
+                    .unwrap_or(true)
+                });
                 editor
             })
         })
@@ -350,9 +362,19 @@ fn configure_app_actions(cx: &mut App) {
         KeyBinding::new("cmd-n", NewDocument, None),
         KeyBinding::new("cmd-o", OpenDocument, None),
         KeyBinding::new("cmd-s", Save, None),
+        KeyBinding::new("cmd-shift-s", SaveAs, None),
+        KeyBinding::new("cmd-w", CloseDocument, None),
         KeyBinding::new("cmd-q", Quit, None),
     ]);
-    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &Quit, cx| {
+        if cx.windows().is_empty() {
+            cx.quit();
+        } else if let Some(window) = cx.windows().first().and_then(|w| w.downcast::<Hanji>()) {
+            let _ = window.update(cx, |editor, window, cx| {
+                editor.confirm_close(true, window, cx)
+            });
+        }
+    });
     cx.set_menus(vec![Menu {
         name: "Hanji".into(),
         items: vec![
@@ -408,6 +430,8 @@ actions!(
         NewDocument,
         OpenDocument,
         Save,
+        SaveAs,
+        CloseDocument,
         Quit
     ]
 );
@@ -418,6 +442,7 @@ const OPEN_MARKDOWN_FILE_REQUIRED_MESSAGE: &str = "Only Markdown files can be op
 struct Hanji {
     focus_handle: FocusHandle,
     session: DocumentSession,
+    closing: bool,
     marked_range: Option<Range<usize>>,
     last_lines: Vec<LineSnapshot>,
     last_task_markers: Vec<TaskMarkerHitbox>,
@@ -456,6 +481,7 @@ impl Hanji {
             focus_handle: cx.focus_handle(),
             last_edited_at: document_modified_time(session.path()),
             session,
+            closing: false,
             marked_range: None,
             last_lines: Vec::new(),
             last_task_markers: Vec::new(),
@@ -997,7 +1023,7 @@ impl Hanji {
         self.reset_caret_blink();
 
         if is_scratch_document_path(self.session.path()) {
-            self.save_untitled_document(window, cx);
+            self.choose_save_path(None, window, cx);
             return;
         }
 
@@ -1015,12 +1041,26 @@ impl Hanji {
         cx.notify();
     }
 
-    fn save_untitled_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn save_as(&mut self, _: &SaveAs, window: &mut Window, cx: &mut Context<Self>) {
+        self.choose_save_path(None, window, cx);
+    }
+
+    fn choose_save_path(
+        &mut self,
+        close: Option<bool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = if is_scratch_document_path(self.session.path()) {
+            "Untitled.md".to_string()
+        } else {
+            document_path_label(self.session.path())
+        };
         let initial_directory = self.save_dialog_initial_directory();
 
         cx.spawn_in(window, async move |editor, cx| {
             let selected_path = match cx
-                .update(|_, app| app.prompt_for_new_path(&initial_directory, Some("Untitled.md")))
+                .update(|_, app| app.prompt_for_new_path(&initial_directory, Some(&name)))
             {
                 Ok(selected_path) => selected_path,
                 Err(error) => {
@@ -1059,13 +1099,34 @@ impl Hanji {
 
             editor
                 .update_in(cx, |editor, window, cx| {
-                    match editor.session.save_as(selected_path) {
+                    let original = selected_path.clone();
+                    let mut path = selected_path;
+                    if path.extension().is_none() {
+                        path.set_extension("md");
+                    }
+                    if !is_markdown_file(&path) {
+                        editor.status_message = Some("Choose a .md file.".into());
+                        cx.notify();
+                        return;
+                    }
+                    // A name typed without an extension may resolve to an existing file
+                    // that the native dialog did not ask permission to replace.
+                    if path != original && path.exists() {
+                        editor.status_message =
+                            Some("File exists. Choose the full .md name to replace it.".into());
+                        cx.notify();
+                        return;
+                    }
+                    match editor.session.save_as(path) {
                         Ok(()) => {
                             editor.welcome_visible = false;
                             editor.status_message = Some("Saved.".to_string());
                             editor.last_edited_at = SystemTime::now();
                             editor.update_file_browser_root_for_session();
                             editor.update_window_title(window);
+                            if let Some(quit) = close {
+                                Self::finish_close(quit, window, cx);
+                            }
                         }
                         Err(error) => {
                             editor.status_message = Some(format!("Save failed: {error}"));
@@ -2709,6 +2770,9 @@ impl Render for Hanji {
             .on_action(cx.listener(Self::new_document))
             .on_action(cx.listener(Self::open_document))
             .on_action(cx.listener(Self::save))
+            .on_action(cx.listener(Self::save_as))
+            .on_action(cx.listener(Self::close_document))
+            .on_action(cx.listener(Self::quit))
             .flex()
             .flex_col()
             .size_full()

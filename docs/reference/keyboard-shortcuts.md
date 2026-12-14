@@ -11,6 +11,9 @@ Shortcuts currently wired up in [`apps/hanji/src/main.rs`](../../apps/hanji/src/
 | New document | ⌘ N |
 | Open document | ⌘ O |
 | Save | ⌘ S |
+| Save As | ⌘ Shift S |
+| Close document | ⌘ W |
+| Quit | ⌘ Q |
 
 ## Formatting
 

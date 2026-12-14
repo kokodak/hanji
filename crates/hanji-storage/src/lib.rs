@@ -14,7 +14,7 @@ pub struct DocumentSession {
     path: PathBuf,
     editor: Editor,
     saved_text: String,
-    saved_revision: u64,
+    on_disk: bool,
     revision: u64,
 }
 
@@ -23,7 +23,9 @@ impl DocumentSession {
         let path = path.into();
         let text = read_markdown(&path)?;
 
-        Ok(Self::new(path, text))
+        let mut session = Self::new(path, text);
+        session.on_disk = true;
+        Ok(session)
     }
 
     pub fn new(path: impl Into<PathBuf>, text: impl Into<String>) -> Self {
@@ -33,7 +35,7 @@ impl DocumentSession {
             path: path.into(),
             editor: Editor::new(text.clone()),
             saved_text: text,
-            saved_revision: 0,
+            on_disk: false,
             revision: 0,
         }
     }
@@ -73,12 +75,19 @@ impl DocumentSession {
     }
 
     pub fn save(&mut self) -> io::Result<()> {
-        let text = self.editor.source().to_owned();
-
-        write_markdown(&self.path, &text)?;
-        self.saved_text = text;
-        self.saved_revision = self.revision;
-        Ok(())
+        // Compare contents even for a clean editor. Another writer may have replaced the file.
+        match fs::read(&self.path) {
+            Ok(bytes) if self.on_disk && bytes == self.saved_text.as_bytes() => {
+                if !self.is_dirty() {
+                    return Ok(());
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound && !self.on_disk => {}
+            Ok(_) => return Err(conflict()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(conflict()),
+            Err(e) => return Err(e),
+        }
+        self.save_as(self.path.clone())
     }
 
     pub fn save_as(&mut self, path: impl Into<PathBuf>) -> io::Result<()> {
@@ -88,7 +97,7 @@ impl DocumentSession {
         write_markdown(&path, &text)?;
         self.path = path;
         self.saved_text = text;
-        self.saved_revision = self.revision;
+        self.on_disk = true;
         Ok(())
     }
 
@@ -101,6 +110,13 @@ impl DocumentSession {
     fn mark_changed(&mut self) {
         self.revision = self.revision.saturating_add(1);
     }
+}
+
+fn conflict() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "File changed on disk. Use Save As to keep a copy.",
+    )
 }
 
 pub fn read_markdown(path: impl AsRef<Path>) -> io::Result<String> {
@@ -327,6 +343,39 @@ mod tests {
         assert!(!session.is_dirty());
         assert!(!session.editor().can_undo());
         assert_eq!(session.editor().selection(), TextSelection::caret(5));
+    }
+
+    #[test]
+    fn refuses_external_changes_even_when_clean_and_preserves_unsaved_text() {
+        let directory = TestDirectory::new("conflict");
+        let path = directory.path().join("note.md");
+        fs::write(&path, "base").unwrap();
+        let mut session = DocumentSession::open(&path).unwrap();
+        fs::write(&path, "edit").unwrap();
+        assert_eq!(
+            session.save().unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        session.replace_text(TextInput::typing("local ")).unwrap();
+        assert!(session.save().is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "edit");
+        assert!(session.is_dirty());
+        fs::remove_file(&path).unwrap();
+        assert!(session.save().is_err());
+        assert!(!path.exists());
+        session.save_as(directory.path().join("copy.md")).unwrap();
+        assert_eq!(read_markdown(session.path()).unwrap(), "local base");
+        assert!(!session.is_dirty());
+    }
+
+    #[test]
+    fn a_new_document_cannot_replace_a_file_created_after_open() {
+        let directory = TestDirectory::new("late-creation");
+        let path = directory.path().join("new.md");
+        let mut session = DocumentSession::new(&path, "");
+        fs::write(&path, "another document").unwrap();
+        assert!(session.save().is_err());
+        assert_eq!(read_markdown(path).unwrap(), "another document");
     }
 
     struct TestDirectory {

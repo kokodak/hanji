@@ -28,7 +28,7 @@ The following areas need a focused design before implementation:
 
 - user plugin capabilities and isolation;
 - local folder or workspace semantics;
-- external file-change detection and conflict handling;
+- live external change notifications and conflict merging;
 - autosave and crash recovery;
 - multi-selection in the public editor API;
 - a reusable browser rendering surface.
