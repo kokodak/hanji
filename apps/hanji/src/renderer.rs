@@ -17,7 +17,7 @@ use hanji_markdown::{
 };
 
 use crate::snapshot::{LineSnapshot, TableCellLayout, TableCellLineLayout, line_for_offset};
-use crate::{Hanji, TableCellSelection};
+use crate::{Hanji, TableCellSelection, images};
 
 pub(crate) const LINE_HEIGHT: f32 = 24.0;
 pub(crate) const FONT_SIZE: f32 = 16.0;
@@ -63,6 +63,7 @@ enum MeasuredLineLayout {
     Text {
         layout: WrappedLine,
         wrap_width: Pixels,
+        previews: Vec<images::Preview>,
     },
     Table(MeasuredTableLineLayout),
 }
@@ -95,6 +96,7 @@ struct MeasuredDocumentLayout {
 
 pub(crate) struct EditorPrepaintState {
     lines: Vec<LineSnapshot>,
+    images: Vec<(Bounds<Pixels>, images::Preview)>,
     blockquote_bars: Vec<PaintQuad>,
     list_markers: Vec<ListMarkerSnapshot>,
     task_marker_hitboxes: Vec<TaskMarkerHitbox>,
@@ -220,8 +222,9 @@ impl Element for EditorElement {
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
         window: &mut Window,
-        _cx: &mut App,
+        cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
+        let loaded = images::load(&self.editor, window, cx);
         let mut style = Style::default();
         style.size.width = relative(1.0).into();
         let editor = self.editor.clone();
@@ -235,7 +238,8 @@ impl Element for EditorElement {
                     available_space.width,
                     window.viewport_size().width,
                 );
-                let document_layout = measure_document(editor.read(cx), container_width, window);
+                let document_layout =
+                    measure_document(editor.read(cx), container_width, &loaded, window);
                 let measured_size = size(container_width, document_layout.height);
                 measured_layout.borrow_mut().replace(document_layout);
 
@@ -258,6 +262,7 @@ impl Element for EditorElement {
         let editor = self.editor.read(cx);
         let text_style = window.text_style();
         let mut lines = Vec::new();
+        let mut images = Vec::new();
         let mut blockquote_bar_runs = Vec::new();
         let mut blockquote_bar_run = None;
         let mut list_markers = Vec::new();
@@ -336,8 +341,11 @@ impl Element for EditorElement {
                 list_marker_geometry.map_or(px(0.0), |geometry| geometry.content_offset_width);
             // The scroll extent and painted rows must come from the same shaping pass.
             // Re-shaping here against `bounds` can produce more rows than were measured.
-            let MeasuredLineLayout::Text { layout, wrap_width } =
-                &measured_document.lines[line_index]
+            let MeasuredLineLayout::Text {
+                layout,
+                wrap_width,
+                previews,
+            } = &measured_document.lines[line_index]
             else {
                 panic!("measured table layout does not match projected text line");
             };
@@ -395,6 +403,11 @@ impl Element for EditorElement {
                 horizontal_rules.push(horizontal_rule_quad(container_bounds));
             }
             top += f32::from(wrapped_height);
+            for preview in previews {
+                let origin = point(line_bounds.left(), bounds.top() + px(top + 6.));
+                images.push((Bounds::new(origin, preview.size), preview.clone()));
+                top += f32::from(preview.height());
+            }
             let visible_len = visible_segments
                 .last()
                 .map_or(0, |segment| segment.visible_range.end);
@@ -451,6 +464,7 @@ impl Element for EditorElement {
 
         EditorPrepaintState {
             lines,
+            images,
             blockquote_bars,
             list_markers,
             task_marker_hitboxes,
@@ -510,6 +524,9 @@ impl Element for EditorElement {
             window.paint_quad(selection);
         }
 
+        for (bounds, preview) in &prepaint.images {
+            let _ = window.paint_image(*bounds, Default::default(), preview.data.clone(), 0, false);
+        }
         for line in &prepaint.lines {
             line.paint(window, cx);
         }
@@ -528,6 +545,11 @@ impl Element for EditorElement {
         let task_markers = prepaint.task_marker_hitboxes.clone();
         let link_hitboxes = prepaint.link_hitboxes.clone();
         self.editor.update(cx, |editor, _cx| {
+            editor.last_images = prepaint
+                .images
+                .iter()
+                .map(|(bounds, p)| (*bounds, p.offset))
+                .collect();
             editor.last_lines = lines;
             editor.last_task_markers = task_markers;
             editor.last_link_hitboxes = link_hitboxes;
@@ -564,6 +586,7 @@ fn measured_container_width(
 fn measure_document(
     editor: &Hanji,
     container_width: Pixels,
+    loaded: &images::LoadedImages,
     window: &mut Window,
 ) -> MeasuredDocumentLayout {
     let document = editor.session.editor();
@@ -606,7 +629,22 @@ fn measure_document(
         let layout = shape_wrapped_line(line_text, presentation, &runs, wrap_width, window);
 
         height += f32::from(layout.size(px(presentation.line_height)).height);
-        lines.push(MeasuredLineLayout::Text { layout, wrap_width });
+        let previews = line
+            .inlines
+            .iter()
+            .filter_map(|inline| {
+                let offset = inline.source_range.start;
+                let image = loaded.get(&offset)?;
+                let preview = images::Preview::new(offset, image, wrap_width);
+                height += f32::from(preview.height());
+                Some(preview)
+            })
+            .collect();
+        lines.push(MeasuredLineLayout::Text {
+            layout,
+            wrap_width,
+            previews,
+        });
     }
 
     MeasuredDocumentLayout {

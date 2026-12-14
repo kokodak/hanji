@@ -214,7 +214,9 @@ fn existing_link_destination_range(text: &str, range: TextRange) -> Option<TextR
 
     for line in projection.lines() {
         for inline in &line.inlines {
-            let MarkdownInline::Link { markers } = inline.kind else {
+            let (MarkdownInline::Link { markers } | MarkdownInline::Image { markers }) =
+                inline.kind
+            else {
                 continue;
             };
             let link_range = TextRange::new(markers.opening.start, markers.closing.end);

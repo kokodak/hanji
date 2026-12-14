@@ -13,3 +13,4 @@ hanji-markdown.workspace = true
 hanji-storage.workspace = true
 libc.workspace = true
 percent-encoding = "2.3"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }

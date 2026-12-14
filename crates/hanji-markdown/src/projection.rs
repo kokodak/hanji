@@ -136,6 +136,7 @@ pub enum MarkdownInline {
     Autolink { markers: MarkdownMarkerRanges },
     RawUrl,
     Link { markers: MarkdownLinkRanges },
+    Image { markers: MarkdownLinkRanges },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1785,7 +1786,7 @@ fn push_inline_source_body_segments<'a>(
                 ProjectedSegmentKind::LinkText,
             );
         }
-        MarkdownInline::Link { markers } => {
+        MarkdownInline::Link { markers } | MarkdownInline::Image { markers } => {
             push_segment(
                 segments,
                 line_source,
@@ -2019,6 +2020,20 @@ fn push_hidden_visible_segment<'a>(
         MarkdownInline::Autolink { .. } => ProjectedSegmentKind::LinkText,
         MarkdownInline::RawUrl => ProjectedSegmentKind::LinkText,
         MarkdownInline::Link { .. } => ProjectedSegmentKind::LinkText,
+        MarkdownInline::Image { markers } => {
+            // Keep an editable label even for empty alt text and missing files.
+            push_visible_segment_with_style(
+                segments,
+                line_source,
+                line_start,
+                visible_start,
+                source_outer_range,
+                TextRange::new(markers.opening.start, markers.separator.start + 1),
+                ProjectedSegmentKind::Text,
+                inline.style,
+            );
+            return;
+        }
     };
 
     push_visible_segment_with_style(
@@ -2248,7 +2263,7 @@ fn push_source_visible_segments<'a>(
                 inline.style,
             );
         }
-        MarkdownInline::Link { markers } => {
+        MarkdownInline::Link { markers } | MarkdownInline::Image { markers } => {
             push_visible_segment(
                 segments,
                 line_source,
@@ -2470,6 +2485,7 @@ struct StrikethroughPair {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct LinkSpan {
+    image: bool,
     opening_start: usize,
     label_end: usize,
     closing_start: usize,
@@ -2758,7 +2774,10 @@ fn link_spans(source: &str, start: usize, end: usize) -> Vec<LinkSpan> {
             search_start = label_start;
             continue;
         };
-        if label_end == label_start {
+        let image = opening_start > start
+            && source.as_bytes()[opening_start - 1] == b'!'
+            && !is_escaped(source, opening_start - 1);
+        if label_end == label_start && !image {
             search_start = label_start;
             continue;
         }
@@ -2778,7 +2797,8 @@ fn link_spans(source: &str, start: usize, end: usize) -> Vec<LinkSpan> {
         }
 
         spans.push(LinkSpan {
-            opening_start,
+            image,
+            opening_start: opening_start - usize::from(image),
             label_end,
             closing_start,
         });
@@ -2793,11 +2813,12 @@ fn find_link_label_end(source: &str, search_start: usize, end: usize) -> Option<
     let mut cursor = search_start;
 
     while cursor + 1 < end {
-        if bytes[cursor] == b']'
-            && !is_escaped(source, cursor)
-            && matches!(bytes.get(cursor + 1), Some(b'('))
-        {
-            return Some(cursor);
+        if !is_escaped(source, cursor) {
+            match bytes[cursor] {
+                b'[' => return None,
+                b']' => return (bytes[cursor + 1] == b'(').then_some(cursor),
+                _ => {}
+            }
         }
 
         cursor += 1;
@@ -3607,36 +3628,37 @@ fn push_link_inline_with_style<'a>(
     let source_end_offset =
         style_markers.map_or(closing_end, |markers| markers.closing.end - source_start);
 
+    let label_start = span.opening_start + 1 + usize::from(span.image);
+    let markers = MarkdownLinkRanges {
+        opening: TextRange::new(
+            source_start + span.opening_start,
+            source_start + label_start,
+        ),
+        separator: TextRange::new(
+            source_start + span.label_end,
+            source_start + destination_start,
+        ),
+        destination: TextRange::new(
+            source_start + destination_start,
+            source_start + span.closing_start,
+        ),
+        closing: TextRange::new(
+            source_start + span.closing_start,
+            source_start + closing_end,
+        ),
+    };
     inlines.push(ProjectedInline {
         source_range: TextRange::new(
             source_start + source_start_offset,
             source_start + source_end_offset,
         ),
-        content_range: TextRange::new(
-            source_start + span.opening_start + 1,
-            source_start + span.label_end,
-        ),
+        content_range: TextRange::new(source_start + label_start, source_start + span.label_end),
         source: &source[source_start_offset..source_end_offset],
-        content: &source[span.opening_start + 1..span.label_end],
-        kind: MarkdownInline::Link {
-            markers: MarkdownLinkRanges {
-                opening: TextRange::new(
-                    source_start + span.opening_start,
-                    source_start + span.opening_start + 1,
-                ),
-                separator: TextRange::new(
-                    source_start + span.label_end,
-                    source_start + destination_start,
-                ),
-                destination: TextRange::new(
-                    source_start + destination_start,
-                    source_start + span.closing_start,
-                ),
-                closing: TextRange::new(
-                    source_start + span.closing_start,
-                    source_start + closing_end,
-                ),
-            },
+        content: &source[label_start..span.label_end],
+        kind: if span.image {
+            MarkdownInline::Image { markers }
+        } else {
+            MarkdownInline::Link { markers }
         },
         style,
         style_markers,
@@ -5439,6 +5461,53 @@ mod tests {
                 .iter()
                 .all(|inline| !matches!(inline.kind, MarkdownInline::Code { .. }))
         );
+    }
+
+    #[test]
+    fn images_reveal_the_exact_source_and_keep_alt_and_destination_ranges() {
+        for alt in ["alt", ""] {
+            let source = format!("A ![{alt}](./images/a(1).png) B");
+            let d = Document::new(&source);
+            let projection = project_document(&d);
+            let line = &projection.lines()[0];
+            assert_eq!(line.visible_text(), format!("A ![{alt}] B"));
+            let image = &line.inlines[1];
+            let MarkdownInline::Image { markers } = image.kind else {
+                panic!("expected image")
+            };
+            assert_eq!(image.content, alt);
+            assert_eq!(
+                &source[markers.destination.start..markers.destination.end],
+                "./images/a(1).png"
+            );
+            assert_eq!(
+                line.visible_text_revealing_source_in(Some(TextRange::caret(2))),
+                source
+            );
+            assert_eq!(
+                line.visible_text_revealing_source_in(Some(markers.destination)),
+                source
+            );
+            assert_eq!(line.visible_to_source_caret_offset(2), 2);
+        }
+    }
+
+    #[test]
+    fn malformed_escaped_and_code_images_do_not_create_previews() {
+        for source in [
+            "![alt]()",
+            "![alt](unclosed",
+            r"\![alt](x.png)",
+            "`![alt](x.png)`",
+        ] {
+            let d = Document::new(source);
+            assert!(
+                project_document(&d).lines()[0]
+                    .inlines
+                    .iter()
+                    .all(|i| !matches!(i.kind, MarkdownInline::Image { .. }))
+            );
+        }
     }
 
     #[test]

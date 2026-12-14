@@ -13,6 +13,7 @@ Hanji implements a focused, source-backed subset of Markdown. This is a behavior
 | Strong emphasis | Exact triple-asterisk delimiters; strong and emphasis styles compose. |
 | Strikethrough | Exact double-tilde delimiters such as `~~text~~`. |
 | Inline code | Backtick-delimited content; Markdown-looking content inside stays literal. |
+| Inline images | `![alt](path)` or `![](path)`. Relative PNG, JPEG, GIF, WebP, BMP, and TIFF files can preview below their line. The editable label remains for missing or remote images. |
 | Inline links | `[label](destination)` with non-empty label and whitespace-free non-empty destination. |
 | Autolinks | Angle-bracket `http://` and `https://` URLs. |
 | Raw URLs | Plain HTTP and HTTPS URLs without source rewriting; common trailing punctuation is excluded. |
@@ -65,6 +66,6 @@ Paste and IME updates use literal insertion and do not invoke marker completion.
 
 ## Known Scope
 
-Images, parser-grade CommonMark coverage, arbitrary nested block structures, and a general block-widget system are not implemented as stable behavior. Unsupported input must remain editable Markdown source.
+Parser-grade CommonMark coverage, arbitrary nested block structures, and a general block-widget system are not implemented as stable behavior. Unsupported input must remain editable Markdown source.
 
 Focused cases are tested in `crates/hanji-markdown` and GPUI interaction tests. New syntax support should add source-mapping tests before expanding the preview.

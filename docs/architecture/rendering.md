@@ -44,6 +44,10 @@ Projection uses source coordinates only. It knows nothing about fonts, wrapping 
 
 The app may read `hanji-markdown` projection types directly for rendering. This is a read-only adapter dependency, not a mutation path.
 
+## Local Images
+
+Image spans retain their label and destination ranges. The desktop app loads only relative file paths through a background GPUI asset. It decodes a still preview for local images up to 32 MiB and 20 million pixels, with each dimension at most 8192. The preview adds measured height below the label and maps clicks back to the source. Active spans and source mode expose literal syntax. Remote URLs stay offline.
+
 ## Derived State Rule
 
 Layout snapshots, hitboxes, and projections are caches. They must be invalidated or rebuilt when their source, selection, viewport, wrap width, or style inputs change. They are never serialized as document state.

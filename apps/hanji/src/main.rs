@@ -4,6 +4,7 @@ mod external;
 mod field;
 mod file_browser;
 mod finder;
+mod images;
 mod navigation;
 mod renderer;
 mod session;
@@ -463,6 +464,7 @@ struct Hanji {
     search: Option<finder::Search>,
     closing: bool,
     marked_range: Option<Range<usize>>,
+    last_images: Vec<(Bounds<Pixels>, usize)>,
     last_lines: Vec<LineSnapshot>,
     last_task_markers: Vec<TaskMarkerHitbox>,
     last_link_hitboxes: Vec<LinkHitbox>,
@@ -504,6 +506,7 @@ impl Hanji {
             search: None,
             closing: false,
             marked_range: None,
+            last_images: Vec::new(),
             last_lines: Vec::new(),
             last_task_markers: Vec::new(),
             last_link_hitboxes: Vec::new(),
@@ -1896,6 +1899,7 @@ impl Hanji {
         self.session = session;
         self.welcome_visible = false;
         self.marked_range = None;
+        self.last_images.clear();
         self.last_lines.clear();
         self.last_task_markers.clear();
         self.last_link_hitboxes.clear();
@@ -1998,6 +2002,13 @@ impl Hanji {
         position: gpui::Point<Pixels>,
         marker_mode: MarkerHitMode,
     ) -> usize {
+        if let Some((_, offset)) = self
+            .last_images
+            .iter()
+            .find(|(bounds, _)| position.y >= bounds.top() && position.y <= bounds.bottom())
+        {
+            return *offset;
+        }
         let Some(first_line) = self.last_lines.first() else {
             return 0;
         };
