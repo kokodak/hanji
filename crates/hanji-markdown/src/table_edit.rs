@@ -16,8 +16,15 @@ pub enum TableAction<'a> {
     AlignLeft,
     AlignCenter,
     AlignRight,
-    Clear { last_row: usize, last_column: usize },
+    Clear {
+        last_row: usize,
+        last_column: usize,
+    },
     Paste(&'a str),
+    PasteMarkdown {
+        source: &'a str,
+        includes_delimiter: bool,
+    },
 }
 
 #[derive(Debug)]
@@ -28,6 +35,26 @@ pub enum TableChange {
         text: String,
         caret: usize,
     },
+}
+
+fn cells_from_markdown(source: &str, includes_delimiter: bool) -> Option<Vec<Vec<String>>> {
+    source
+        .lines()
+        .enumerate()
+        .filter(|(i, _)| !includes_delimiter || *i != 1)
+        .map(|(_, line)| {
+            if line.trim() == "|" {
+                return Some(vec![String::new()]);
+            }
+            let row = crate::table::parse_table_row(line)?;
+            Some(
+                row.cells
+                    .into_iter()
+                    .map(|cell| line[cell].trim().to_owned())
+                    .collect(),
+            )
+        })
+        .collect()
 }
 
 fn cells_from_tsv(text: &str) -> Vec<Vec<String>> {
@@ -222,13 +249,21 @@ pub(crate) fn edit_rows(
                 }
             }
         }
-        Paste(tsv) => {
-            let incoming = cells_from_tsv(tsv);
+        Paste(_) | PasteMarkdown { .. } => {
+            let incoming = match action {
+                Paste(tsv) => cells_from_tsv(tsv),
+                PasteMarkdown {
+                    source,
+                    includes_delimiter,
+                } => cells_from_markdown(source, includes_delimiter)?,
+                _ => unreachable!(),
+            };
             let new_width = width.max(col + incoming.iter().map(Vec::len).max()?);
             let new_len = data.len().max(row.max(1) + incoming.len());
             if new_width.saturating_mul(new_len) > 1_000_000 {
                 return Some(TableChange::Caret(offset));
             }
+            let mut changed = new_len != data.len() || new_width != width;
             data.resize(new_len, Vec::new());
             for (r, values) in data.iter_mut().enumerate() {
                 values.resize(new_width, if r == 1 { "---".into() } else { String::new() });
@@ -236,8 +271,12 @@ pub(crate) fn edit_rows(
             for (i, values) in incoming.into_iter().enumerate() {
                 let r = if row == 0 && i > 0 { i + 1 } else { row + i };
                 for (j, value) in values.into_iter().enumerate() {
+                    changed |= data[r][col + j] != value;
                     data[r][col + j] = value;
                 }
+            }
+            if !changed {
+                return Some(TableChange::Caret(offset));
             }
         }
         _ => return Some(TableChange::Caret(offset)),

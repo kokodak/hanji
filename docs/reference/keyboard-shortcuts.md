@@ -60,6 +60,8 @@ Search is literal and case-sensitive. Matches wrap at both ends and include hidd
 
 Use the Table menu to insert a two-column table, add or delete rows and columns, move body rows or columns, and align a column. Tab moves to the next cell and adds a body row at the end. Shift Tab moves back. Enter inserts a cell break. Cut and Delete clear rectangular selections. Paste tab-separated spreadsheet cells to expand a table.
 
+Copying a rectangle puts Markdown on the clipboard. Pasting it into a Hanji table restores the cells from the target position, preserves inline Markdown, and keeps the destination column alignment. Pasting into ordinary text or source mode inserts the Markdown as written.
+
 ## View
 
 | Action | Shortcut |

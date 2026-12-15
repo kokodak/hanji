@@ -544,6 +544,37 @@ fn table_tab_and_menu_edits_keep_a_single_undo_boundary(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn rectangular_copy_round_trips_markdown_cells_and_skips_the_delimiter(cx: &mut TestAppContext) {
+    let source = "| A | B | C | D |\r\n| --- | :--- | --- | ---: |\r\n| **one** | `a|b` | x | y |\r\n| a\\|b | [two](file.md) | z | w |";
+    let (view, cx) = editor_window(cx, source);
+    let select = |column| TableCellSelection {
+        table_range: TextRange::new(0, source.len()),
+        row_start: 0,
+        row_end: source.rfind("| a").unwrap(),
+        column_start: column,
+        column_end: column + 1,
+    };
+    view.update(cx, |v, _| v.table_cell_selection = Some(select(0)));
+    cx.simulate_keystrokes("cmd-c cmd-v");
+    view.update(cx, |v, cx| {
+        let item = cx.read_from_clipboard().unwrap();
+        assert_eq!(
+            item.text().unwrap(),
+            "| A | B |\r\n| --- | :--- |\r\n| **one** | `a|b` |\r\n| a\\|b | [two](file.md) |"
+        );
+        assert_eq!(v.session.editor().source(), source);
+        assert!(!v.session.editor().can_undo());
+        v.table_cell_selection = Some(select(2));
+    });
+    cx.simulate_keystrokes("cmd-v");
+    view.update(cx, |v, _| {
+        assert_eq!(v.session.editor().source(), "| A | B | A | B |\r\n| --- | :--- | --- | ---: |\r\n| **one** | `a|b` | **one** | `a|b` |\r\n| a\\|b | [two](file.md) | a\\|b | [two](file.md) |");
+    });
+    cx.simulate_keystrokes("cmd-z");
+    view.update(cx, |v, _| assert_eq!(v.session.editor().source(), source));
+}
+
+#[gpui::test]
 fn rectangular_cut_clears_selected_cells_without_removing_structure(cx: &mut TestAppContext) {
     let source = "| A | B |\n| --- | --- |\n| x | y |";
     let (view, cx) = editor_window(cx, source);

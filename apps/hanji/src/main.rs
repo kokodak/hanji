@@ -207,9 +207,13 @@ impl TableCellSelection {
     }
 }
 
-fn selected_table_cell_source(document: &Editor, selection: TableCellSelection) -> Option<String> {
+const TABLE_ROWS: &str = "hanji.table.rows.v1";
+const TABLE_WITH_HEADER: &str = "hanji.table.header.v1";
+
+fn selected_table_cells(document: &Editor, selection: TableCellSelection) -> Option<ClipboardItem> {
     let projection = document.projection_index();
     let mut rows = Vec::new();
+    let mut format = TABLE_ROWS;
 
     for line in projection.table_lines(selection.row_start) {
         if line.table_range() != Some(selection.table_range)
@@ -228,10 +232,23 @@ fn selected_table_cell_source(document: &Editor, selection: TableCellSelection) 
         let source = document
             .source()
             .get(first_cell.source_outer_range.start..last_cell.source_outer_range.end)?;
+        if matches!(
+            line.kind,
+            MarkdownLine::Table {
+                role: MarkdownTableLine::Delimiter
+            }
+        ) {
+            format = TABLE_WITH_HEADER;
+        }
         rows.push(source.to_string());
     }
 
-    (!rows.is_empty()).then(|| rows.join("\n"))
+    (!rows.is_empty()).then(|| {
+        ClipboardItem::new_string_with_metadata(
+            rows.join(hanji_core::line_ending(document.source())),
+            format.into(),
+        )
+    })
 }
 
 fn window_title_for_session(session: &DocumentSession) -> String {
@@ -931,9 +948,9 @@ impl Hanji {
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(selection) = self.table_cell_selection
-            && let Some(text) = selected_table_cell_source(self.session.editor(), selection)
+            && let Some(item) = selected_table_cells(self.session.editor(), selection)
         {
-            cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+            cx.write_to_clipboard(item);
             return;
         }
 
@@ -944,9 +961,9 @@ impl Hanji {
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(selection) = self.table_cell_selection
-            && let Some(text) = selected_table_cell_source(self.session.editor(), selection)
+            && let Some(item) = selected_table_cells(self.session.editor(), selection)
         {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            cx.write_to_clipboard(item);
             self.clear_cells(window, cx);
             return;
         }
@@ -975,8 +992,18 @@ impl Hanji {
             return;
         };
         let range = self.snap_table_caret_range(self.selected_range());
-        if (text.contains('\t') || self.table_cell_selection.is_some())
-            && self.edit_table(TableAction::Paste(&text), window, cx)
+        let table_action = match item.metadata().map(String::as_str) {
+            Some(format @ (TABLE_ROWS | TABLE_WITH_HEADER)) => Some(TableAction::PasteMarkdown {
+                source: &text,
+                includes_delimiter: format == TABLE_WITH_HEADER,
+            }),
+            _ if text.contains('\t') || self.table_cell_selection.is_some() => {
+                Some(TableAction::Paste(&text))
+            }
+            _ => None,
+        };
+        if let Some(action) = table_action
+            && self.edit_table(action, window, cx)
         {
             return;
         }
@@ -3217,7 +3244,7 @@ mod tests {
         };
 
         assert_eq!(
-            selected_table_cell_source(&document, selection),
+            selected_table_cells(&document, selection).unwrap().text(),
             Some("| 2 | 3 |\n| 6 | 7 |".to_string())
         );
     }
