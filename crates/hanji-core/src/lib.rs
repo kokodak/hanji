@@ -23,7 +23,7 @@ mod text;
 mod transaction;
 
 pub use command::{CommandError, EditorCommand};
-pub use document::{Document, DocumentChange};
+pub use document::{Document, DocumentChange, TextRevision};
 pub use encoding::{byte_offset_to_utf16, utf16_offset_to_byte, utf16_range_to_byte};
 pub use selection::{Selection, SelectionError};
 pub use text::{EditError, TextBuffer, TextEdit, TextPosition, TextRange};

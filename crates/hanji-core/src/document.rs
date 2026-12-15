@@ -1,12 +1,25 @@
 use crate::{EditError, Selection, TextBuffer, TextEdit, TextPosition, TextRange, Transaction};
 use std::ops::Range;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
+
+/// A text identity that can outlive a snapshot without retaining its buffer.
+/// Distinct branches of a cloned document always receive distinct identities.
+#[derive(Debug, Clone)]
+pub struct TextRevision(Arc<()>);
+
+impl PartialEq for TextRevision {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for TextRevision {}
 
 #[derive(Debug, Clone)]
 pub struct Document {
     buffer: Arc<TextBuffer>,
-    // One transition only. Do not keep the previous text or its history alive.
-    last_edit: Option<(Weak<TextBuffer>, TextRange)>,
+    revision: TextRevision,
+    last_edit: Option<(TextRevision, Range<usize>)>,
     selection: Selection,
     undo_stack: Vec<HistoryEntry>,
     redo_stack: Vec<HistoryEntry>,
@@ -28,6 +41,7 @@ impl Document {
     pub fn new(text: impl Into<String>) -> Self {
         Self {
             buffer: Arc::new(TextBuffer::new(text)),
+            revision: TextRevision(Arc::new(())),
             last_edit: None,
             selection: Selection::caret(0),
             undo_stack: Vec::new(),
@@ -39,6 +53,7 @@ impl Document {
     pub fn snapshot(&self) -> Self {
         Self {
             buffer: self.buffer.clone(),
+            revision: self.revision.clone(),
             last_edit: self.last_edit.clone(),
             selection: self.selection.clone(),
             undo_stack: Vec::new(),
@@ -50,16 +65,24 @@ impl Document {
         Arc::ptr_eq(&self.buffer, &other.buffer) || self.text() == other.text()
     }
 
-    /// Rows in the previous snapshot touched by the last transaction, including
-    /// both endpoints. Unrelated or skipped snapshots require a full comparison.
+    pub fn text_revision(&self) -> TextRevision {
+        self.revision.clone()
+    }
+
+    /// Rows in the previous snapshot touched by the last transaction.
     pub fn changed_lines_since(&self, previous: &Self) -> Option<Range<usize>> {
-        let (base, range) = self.last_edit.as_ref()?;
-        if base.as_ptr() != Arc::as_ptr(&previous.buffer) {
-            return None;
-        }
-        let start = previous.line_index_at_offset(range.start).ok()?;
-        let end = previous.line_index_at_offset(range.end).ok()?;
-        Some(start..end + 1)
+        self.changed_lines_since_revision(&previous.revision)
+    }
+
+    /// Skipped and unrelated revisions cannot reuse the latest edit bounds.
+    pub fn changed_lines_since_revision(&self, previous: &TextRevision) -> Option<Range<usize>> {
+        let (base, lines) = self.last_edit.as_ref()?;
+        (base == previous).then(|| lines.clone())
+    }
+
+    fn advance_revision(&mut self, lines: Range<usize>) {
+        let previous = std::mem::replace(&mut self.revision, TextRevision(Arc::new(())));
+        self.last_edit = Some((previous, lines));
     }
 
     pub fn text(&self) -> &str {
@@ -134,6 +157,7 @@ impl Document {
 
     pub fn replace_all(&mut self, text: impl Into<String>) {
         self.buffer = Arc::new(TextBuffer::new(text));
+        self.revision = TextRevision(Arc::new(()));
         self.last_edit = None;
         self.selection = Selection::caret(0);
         self.undo_stack.clear();
@@ -154,6 +178,12 @@ impl Document {
     ) -> Result<bool, EditError> {
         let (edits, selection_after) = transaction.into_parts();
         let selection_after = selection_after.unwrap_or_else(|| self.selection.clone());
+        let changed = edits
+            .iter()
+            .map(|edit| edit.range)
+            .reduce(|a, b| TextRange::new(a.start.min(b.start), a.end.max(b.end)));
+        let lines = changed.map(|range| self.buffer.touched_lines(range));
+        let text_changed;
         let mut group = self
             .undo_stack
             .last_mut()
@@ -172,31 +202,23 @@ impl Document {
             && let Some(buffer) = Arc::get_mut(&mut self.buffer)
         {
             let rollback = buffer.replace_checked(edit, &selection_after)?;
+            text_changed = rollback.text != edit.text;
             if continuing {
                 inverse.range.end = inverse.range.end - edit.range.len() + edit.text.len();
             } else {
                 *inverse = rollback;
             }
-            // No snapshot of this buffer was retained by a reader.
-            self.last_edit = None;
         } else {
             let after_text = Arc::new(self.buffer.edited(&edits)?);
             selection_after.validate_for_buffer(&after_text)?;
-            let changed = edits
-                .iter()
-                .map(|edit| edit.range)
-                .reduce(|a, b| TextRange::new(a.start.min(b.start), a.end.max(b.end)));
+            text_changed = self.buffer.as_str() != after_text.as_str();
             HistoryEntry::record(inverse, changed, self.buffer.as_str(), after_text.len());
-            self.last_edit = changed.map(|range| (Arc::downgrade(&self.buffer), range));
             self.buffer = after_text;
         }
         let before_selection = std::mem::replace(&mut self.selection, selection_after);
-        if let Some(entry) = group {
+        let canceled = if let Some(entry) = group {
             entry.after_selection = self.selection.clone();
-            if entry.is_canceled(self.buffer.as_str()) {
-                self.undo_stack.pop();
-                return Ok(false);
-            }
+            entry.is_canceled(self.buffer.as_str())
         } else {
             self.undo_stack.push(HistoryEntry {
                 inverse: fresh,
@@ -204,8 +226,15 @@ impl Document {
                 after_selection: self.selection.clone(),
             });
             self.redo_stack.clear();
+            false
+        };
+        if canceled {
+            self.undo_stack.pop();
         }
-        Ok(true)
+        if text_changed && let Some(lines) = lines {
+            self.advance_revision(lines);
+        }
+        Ok(!canceled)
     }
 
     pub fn undo(&mut self) -> Option<DocumentChange> {
@@ -229,8 +258,11 @@ impl Document {
     }
 
     fn reverse(&mut self, entry: &mut HistoryEntry) {
-        self.last_edit = Some((Arc::downgrade(&self.buffer), entry.inverse.range));
-        entry.reverse(Arc::make_mut(&mut self.buffer));
+        let edit = &entry.inverse;
+        if self.text()[edit.range.start..edit.range.end] != edit.text {
+            self.advance_revision(self.buffer.touched_lines(edit.range));
+            entry.reverse(Arc::make_mut(&mut self.buffer));
+        }
     }
 
     pub fn can_undo(&self) -> bool {
@@ -298,6 +330,31 @@ impl HistoryEntry {
 mod tests {
     use super::*;
     use crate::TextRange;
+
+    #[test]
+    fn revisions_release_storage_and_distinguish_diverging_edits() {
+        let mut doc = Document::new("abc\ndef");
+        let initial = doc.text_revision();
+        assert_eq!(Arc::strong_count(&doc.buffer), 1);
+        doc.apply(Transaction::replace(TextRange::new(0, 3), "abc"))
+            .unwrap();
+        assert_eq!(doc.text_revision(), initial);
+        doc.undo().unwrap();
+        assert_eq!(doc.text_revision(), initial);
+        doc.apply(Transaction::insert(3, "\n")).unwrap();
+        assert_eq!(doc.changed_lines_since_revision(&initial), Some(0..1));
+        let branch = doc.clone();
+        doc.apply(Transaction::insert(2, "x")).unwrap();
+        let mut other = branch.clone();
+        other.apply(Transaction::insert(2, "y")).unwrap();
+        assert_ne!(doc.text_revision(), other.text_revision());
+        assert_eq!(doc.changed_lines_since(&other), None);
+        assert_eq!(doc.changed_lines_since_revision(&initial), None);
+        let base = doc.text_revision();
+        doc.undo().unwrap();
+        assert_eq!(doc.changed_lines_since_revision(&base), Some(0..1));
+        assert_eq!(doc.text(), branch.text());
+    }
 
     #[test]
     fn typing_reuses_storage_until_a_snapshot_must_be_preserved() {

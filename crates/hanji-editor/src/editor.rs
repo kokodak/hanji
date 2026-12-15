@@ -333,7 +333,7 @@ impl Editor {
         }
 
         if let Some(item) = old_item
-            && !self.document.same_text(&before.source)
+            && self.document.text_revision() != before.revision
         {
             let removed_line = self.document.line_count() < old_count;
             if removed_line
@@ -739,13 +739,13 @@ impl Editor {
 
     fn state(&self) -> State {
         State {
-            source: self.document.snapshot(),
+            revision: self.document.text_revision(),
             selection: self.selection,
         }
     }
 
     fn update_since(&mut self, before: State) -> Update {
-        let text_changed = !self.document.same_text(&before.source);
+        let text_changed = self.document.text_revision() != before.revision;
         if text_changed {
             self.source_cache.take();
         }
@@ -762,7 +762,7 @@ impl Editor {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct State {
-    source: Document,
+    revision: hanji_core::TextRevision,
     selection: TextSelection,
 }
 

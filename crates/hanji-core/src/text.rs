@@ -41,6 +41,14 @@ impl TextBuffer {
         Some(range)
     }
 
+    // History may address a byte inside a newly joined grapheme. Only line
+    // starts matter here. Invalid transactions never publish these bounds.
+    pub(crate) fn touched_lines(&self, range: TextRange) -> std::ops::Range<usize> {
+        let first = self.line_index.line_index_at_offset(range.start);
+        let last = self.line_index.line_index_at_offset(range.end);
+        first..last + 1
+    }
+
     pub fn line_index_at_offset(&self, offset: usize) -> Result<usize, EditError> {
         self.validate_range(TextRange::caret(offset))?;
         Ok(self.line_index.line_index_at_offset(offset))
