@@ -2262,6 +2262,8 @@ impl Hanji {
     }
 
     fn render_sidebar(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let padding = px(16.);
+        let content_width = px(width) - padding * 2. - px(1.);
         let panel = div()
             .flex()
             .flex_col()
@@ -2275,11 +2277,11 @@ impl Hanji {
             } else {
                 APP_DIVIDER_COLOR
             }))
-            .p_4()
+            .p(padding)
             .font_family("Menlo")
             .text_size(px(13.))
             .line_height(px(20.))
-            .child(self.render_file_browser(cx));
+            .child(self.render_file_browser(content_width, cx));
 
         // Clip a fixed-width column so its text stays in place during the slide.
         div()

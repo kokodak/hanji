@@ -250,11 +250,20 @@ pub(super) fn path_tooltip(path: PathBuf) -> impl Fn(&mut Window, &mut App) -> g
     }
 }
 
-fn tree_indent(depth: usize) -> Pixels {
-    px(14. * depth.min(6) as f32)
+const MARKER_GAP: f32 = 7.;
+
+fn tree_indent(depth: usize, width: Pixels) -> Pixels {
+    // Compress all levels together, leaving room for both markers and a short label.
+    let step = ((width - px(96.)) / 6.).clamp(px(0.), px(14.));
+    (step * depth.min(6) as f32).floor()
 }
 
-pub(super) fn folder_link(path: &Path, open: bool, depth: usize) -> gpui::Stateful<gpui::Div> {
+pub(super) fn folder_link(
+    path: &Path,
+    open: bool,
+    depth: usize,
+    width: Pixels,
+) -> gpui::Stateful<gpui::Div> {
     let name = folder_label(path);
     let sign = if open { "-" } else { "+" };
     div()
@@ -265,7 +274,7 @@ pub(super) fn folder_link(path: &Path, open: bool, depth: usize) -> gpui::Statef
         .min_w(px(0.))
         .h(px(25.))
         .line_height(px(25.))
-        .pl(tree_indent(depth))
+        .pl(tree_indent(depth, width))
         .whitespace_nowrap()
         .overflow_hidden()
         .text_ellipsis()
@@ -275,12 +284,41 @@ pub(super) fn folder_link(path: &Path, open: bool, depth: usize) -> gpui::Statef
         .child(format!("{sign} {name}/"))
 }
 
+fn fit_file_label(mut label: String, mut width: Pixels, active: bool, window: &Window) -> String {
+    let mut style = window.text_style();
+    let size = style.font_size.to_pixels(window.rem_size());
+    let measure = |text: &str, style: &gpui::TextStyle| {
+        window
+            .text_system()
+            .layout_line(text, size, &[style.to_run(text.len())], None)
+    };
+    if active {
+        for marker in [">>", "<<"] {
+            width -= measure(marker, &style).width.ceil() + px(MARKER_GAP);
+        }
+        style.font_weight = FontWeight::BOLD;
+    }
+    let line = measure(&label, &style);
+    if line.width.ceil() > width {
+        let suffix = "...";
+        let available = width.floor() - measure(suffix, &style).width.ceil();
+        let end = line.index_for_x(available).unwrap_or(0);
+        label.truncate(end);
+        label.push_str(suffix);
+    }
+    label
+}
+
 pub(super) fn file_link(
     file: &MarkdownFile,
     label: String,
     active: bool,
     depth: usize,
+    width: Pixels,
+    window: &Window,
 ) -> gpui::Stateful<gpui::Div> {
+    let indent = tree_indent(depth, width);
+    let label = fit_file_label(label, width - indent, active, window);
     let row = div()
         .id(SharedString::from(format!(
             "file-browser-file:{}",
@@ -288,7 +326,7 @@ pub(super) fn file_link(
         )))
         .tooltip(path_tooltip(file.path.clone()))
         .debug_selector(|| format!("file:{}", file.label))
-        .pl(tree_indent(depth))
+        .pl(indent)
         .w_full()
         .min_w(px(0.))
         .h(px(25.))
@@ -298,10 +336,17 @@ pub(super) fn file_link(
         .text_color(rgb(LINK_TEXT_COLOR))
         .hover(|style| style.text_color(rgb(0xd1a900)));
     let name = div()
+        .debug_selector(|| {
+            let kind = if label.ends_with("...") {
+                "short"
+            } else {
+                "full"
+            };
+            format!("{kind}-label:{}", file.label)
+        })
         .min_w(px(0.))
         .whitespace_nowrap()
         .overflow_hidden()
-        .text_ellipsis()
         .underline()
         .text_decoration_1()
         .text_decoration_color(rgb(LINK_TEXT_COLOR))
@@ -320,7 +365,7 @@ pub(super) fn file_link(
     };
     row.flex()
         .items_center()
-        .gap(px(7.))
+        .gap(px(MARKER_GAP))
         .child(marker(">>"))
         .child(name.font_weight(FontWeight::BOLD))
         .child(marker("<<"))

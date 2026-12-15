@@ -345,6 +345,47 @@ fn nested_folders_toggle_independently_and_search_reveals_the_selected_path(
 }
 
 #[gpui::test]
+fn deep_file_names_shorten_between_the_active_markers_and_expand_again(cx: &mut TestAppContext) {
+    let root = browser_folder("label-width");
+    let path = root.join("a/b/c/d/e/f/weekly-planning.md");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "Plan").unwrap();
+    let (view, cx) = editor_window(cx, "");
+    pick(&view, cx, &root);
+    cx.background_executor
+        .advance_clock(Duration::from_millis(FILE_BROWSER_ANIMATION_DURATION_MS));
+    view.update_in(cx, |editor, window, cx| {
+        editor.open_local_document(path.clone(), OpenSource::Sidebar, window, cx);
+    });
+    cx.run_until_parked();
+
+    let resize = |cx: &mut VisualTestContext, width| {
+        let grip = cx.debug_bounds("sidebar-divider").unwrap().center();
+        let target = point(px(width), grip.y);
+        cx.simulate_mouse_down(grip, MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(target, MouseButton::Left, Default::default());
+        cx.simulate_mouse_up(target, MouseButton::Left, Default::default());
+    };
+    resize(cx, 168.);
+    let left = cx.debug_bounds(">>").unwrap();
+    let right = cx.debug_bounds("<<").unwrap();
+    let short = cx
+        .debug_bounds("short-label:a/b/c/d/e/f/weekly-planning.md")
+        .unwrap();
+    assert!(left.right() < short.left() && short.right() < right.left());
+    assert!(short.size.width >= px(24.));
+    assert!(right.right() <= px(168. - 17.));
+    resize(cx, 400.);
+    let full = cx
+        .debug_bounds("full-label:a/b/c/d/e/f/weekly-planning.md")
+        .unwrap();
+    assert!(full.size.width > short.size.width);
+    assert!(full.right() < cx.debug_bounds("<<").unwrap().left());
+    view.update(cx, |editor, _| assert_eq!(editor.session.path(), path));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
 fn divider_drag_is_bounded_cancelable_and_survives_toggling_files(cx: &mut TestAppContext) {
     let (view, cx) = editor_window(cx, "Body");
     let duration = Duration::from_millis(FILE_BROWSER_ANIMATION_DURATION_MS);

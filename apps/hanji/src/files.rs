@@ -236,7 +236,13 @@ impl Hanji {
         }
     }
 
-    fn render_file_row(&self, row: usize, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    fn render_file_row(
+        &self,
+        row: usize,
+        width: Pixels,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
         let (index, depth, selected) = if let Some(filter) = &self.files.filter {
             (filter.matches[row], 0, filter.selected == row)
         } else {
@@ -245,14 +251,14 @@ impl Hanji {
                 Entry::Folder(path) => {
                     let open = self.files.tree.is_open(path);
                     let folder = path.clone();
-                    return navigation::folder_link(path, open, *depth).on_click(cx.listener(
-                        move |editor, _, _, cx| {
+                    return navigation::folder_link(path, open, *depth, width).on_click(
+                        cx.listener(move |editor, _, _, cx| {
                             if let Some(root) = editor.files.root.as_deref() {
                                 editor.files.tree.toggle(root, folder.clone());
                                 cx.notify();
                             }
-                        },
-                    ));
+                        }),
+                    );
                 }
                 Entry::File(index) => (*index, *depth, false),
             }
@@ -268,17 +274,28 @@ impl Hanji {
                 .unwrap_or(&file.label)
                 .to_owned()
         };
-        navigation::file_link(file, label, path == self.session.path(), depth)
-            .when(selected, |row| {
-                row.debug_selector(|| format!("selected-file:{}", file.label))
-                    .bg(rgb(0xe7f4e9))
-            })
-            .on_click(cx.listener(move |editor, _, window, cx| {
-                editor.select_file(path.clone(), window, cx);
-            }))
+        navigation::file_link(
+            file,
+            label,
+            path == self.session.path(),
+            depth,
+            width,
+            window,
+        )
+        .when(selected, |row| {
+            row.debug_selector(|| format!("selected-file:{}", file.label))
+                .bg(rgb(0xe7f4e9))
+        })
+        .on_click(cx.listener(move |editor, _, window, cx| {
+            editor.select_file(path.clone(), window, cx);
+        }))
     }
 
-    pub(super) fn render_file_browser(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_file_browser(
+        &self,
+        width: Pixels,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let count = self
             .files
             .filter
@@ -327,8 +344,9 @@ impl Hanji {
             uniform_list(
                 "file-browser-files",
                 count,
-                cx.processor(|editor, rows: Range<usize>, _, cx| {
-                    rows.map(|row| editor.render_file_row(row, cx)).collect()
+                cx.processor(move |editor, rows: Range<usize>, window, cx| {
+                    rows.map(|row| editor.render_file_row(row, width, window, cx))
+                        .collect()
                 }),
             )
             .flex_1()
