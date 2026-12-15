@@ -62,3 +62,9 @@ The [probe](../../scripts/benchmarks/launch.swift) launches the app bundle's exe
 - `peakBytes` is the kernel's process lifetime high-water mark at the last sample. Divide by 1,048,576 for MiB. This probe measures the Hanji process only.
 
 The probe uses window metadata and process statistics. It does not record screen contents. Record the app revision, hardware, power mode and display settings alongside results. Avoid combining these values with GPUI test-process measurements.
+
+## Continuous integration
+
+The regular Rust job checks the Python tooling and type-checks the native probe. To collect a new baseline, select **Actions → Hanji benchmarks → Run workflow** and choose a revision. The [manual workflow](../../.github/workflows/benchmarks.yml) runs the generated suite on macOS and posts a summary. It retains only `results.json` and `summary.md` for 30 days. Custom inputs and native windows stay local.
+
+Match the fixture hashes, runner architecture and toolchain before comparing revisions. Shared runners can vary in load. Recheck suspected regressions on the same machine. A measurement or correctness failure fails the workflow. Timings have no pass/fail thresholds.
