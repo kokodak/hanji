@@ -78,7 +78,7 @@ const STATUS_BAR_LEFT_CONTENT_X: f32 = 96.0;
 const APP_DIVIDER_COLOR: u32 = 0xe5e7eb;
 const FILE_BROWSER_WIDTH: f32 = 248.0;
 const FILE_BROWSER_ANIMATION_FRAME_MS: u64 = 8;
-const FILE_BROWSER_ANIMATION_DURATION_MS: u64 = 100;
+const FILE_BROWSER_ANIMATION_DURATION_MS: u64 = 200;
 const FILE_BROWSER_ANIMATION_EPSILON: f32 = 0.25;
 fn caret_blink_idle_delay_elapsed(idle_for: Duration) -> bool {
     idle_for >= Duration::from_millis(CARET_BLINK_IDLE_DELAY_MS)
@@ -135,18 +135,10 @@ fn editor_cursor_style(is_hovering_link: bool) -> CursorStyle {
     }
 }
 
-fn animated_file_browser_width(start: f32, target: f32, elapsed: Duration) -> f32 {
-    let duration = Duration::from_millis(FILE_BROWSER_ANIMATION_DURATION_MS);
-    let progress = (elapsed.as_secs_f32() / duration.as_secs_f32()).clamp(0.0, 1.0);
-    let eased = ease_out_cubic(progress);
+fn animated_file_browser_width(start: f32, target: f32, progress: f32) -> f32 {
+    let eased = progress * (2.0 - progress);
 
     start + (target - start) * eased
-}
-
-fn ease_out_cubic(progress: f32) -> f32 {
-    let remaining = 1.0 - progress.clamp(0.0, 1.0);
-
-    1.0 - remaining * remaining * remaining
 }
 
 fn document_path_label(path: &Path) -> String {
@@ -170,12 +162,14 @@ fn file_browser_root_for_document(path: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
-fn validate_open_document_path(path: &Path) -> Result<(), &'static str> {
-    if path.is_dir() {
-        return Err("Open folders with Open Folder.");
-    }
+enum OpenSource {
+    Picker,
+    Sidebar,
+    Link(String),
+}
 
-    if !is_markdown_file(path) {
+fn validate_open_document_path(path: &Path) -> Result<(), &'static str> {
+    if path.is_dir() || !is_markdown_file(path) {
         return Err(OPEN_MARKDOWN_FILE_REQUIRED_MESSAGE);
     }
 
@@ -387,7 +381,6 @@ fn configure_app_actions(cx: &mut App) {
         KeyBinding::new("shift-enter", FindPrevious, Some("SearchField")),
         KeyBinding::new("escape", CloseSearch, None),
         KeyBinding::new("cmd-shift-m", ToggleSource, None),
-        KeyBinding::new("cmd-shift-o", ToggleOutline, None),
         KeyBinding::new("cmd-shift-e", ToggleFileBrowser, None),
         KeyBinding::new("cmd-a", SelectAll, None),
         KeyBinding::new("cmd-c", Copy, None),
@@ -455,7 +448,6 @@ actions!(
         ReplaceOne,
         ReplaceAll,
         ToggleSource,
-        ToggleOutline,
         ToggleAutosave,
         ReloadDocument,
         InsertTable,
@@ -471,7 +463,6 @@ actions!(
         TableAlignCenter,
         TableAlignRight,
         ToggleFileBrowser,
-        OpenFolder,
         SelectAll,
         IndentList,
         OutdentList,
@@ -509,9 +500,9 @@ struct Hanji {
     last_link_hitboxes: Vec<LinkHitbox>,
     editor_scroll: ScrollHandle,
     file_browser_scroll: ScrollHandle,
-    outline_visible: bool,
     file_browser_visible: bool,
     file_browser_width: f32,
+    files_toggle_progress: f32,
     file_browser_animation_generation: u64,
     file_browser_root: Option<PathBuf>,
     file_browser_files: Vec<MarkdownFile>,
@@ -556,9 +547,9 @@ impl Hanji {
             last_link_hitboxes: Vec::new(),
             editor_scroll: ScrollHandle::new(),
             file_browser_scroll: ScrollHandle::new(),
-            outline_visible: false,
             file_browser_visible: false,
             file_browser_width: 0.0,
+            files_toggle_progress: 0.0,
             file_browser_animation_generation: 0,
             file_browser_root,
             file_browser_files: Vec::new(),
@@ -865,74 +856,17 @@ impl Hanji {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.file_browser_visible = !self.file_browser_visible || self.outline_visible;
-        self.outline_visible = false;
+        // Only the final frame sets the exact target width. Ignore repeated
+        // clicks and shortcuts instead of queuing a second transition.
+        if self.file_browser_width != self.target_file_browser_width() {
+            return;
+        }
+        self.file_browser_visible = !self.file_browser_visible;
         if self.file_browser_visible && self.file_browser_files.is_empty() {
             self.refresh_file_browser_files();
         }
         self.animate_file_browser_width(window, cx);
         cx.notify();
-    }
-
-    fn open_folder(&mut self, _: &OpenFolder, window: &mut Window, cx: &mut Context<Self>) {
-        self.reset_caret_blink();
-
-        cx.spawn_in(window, async move |editor, cx| {
-            let selected_paths = match cx.update(|_, app| {
-                app.prompt_for_paths(PathPromptOptions {
-                    files: false,
-                    directories: true,
-                    multiple: false,
-                    prompt: Some("Open Folder".into()),
-                })
-            }) {
-                Ok(selected_paths) => selected_paths,
-                Err(error) => {
-                    editor
-                        .update_in(cx, |editor, _, cx| {
-                            editor.status_message = Some(format!("Open folder failed: {error}"));
-                            cx.notify();
-                        })
-                        .ok();
-                    return;
-                }
-            };
-
-            let selected_paths = match selected_paths.await {
-                Ok(Ok(Some(paths))) => paths,
-                Ok(Ok(None)) => return,
-                Ok(Err(error)) => {
-                    editor
-                        .update_in(cx, |editor, _, cx| {
-                            editor.status_message = Some(format!("Open folder failed: {error}"));
-                            cx.notify();
-                        })
-                        .ok();
-                    return;
-                }
-                Err(error) => {
-                    editor
-                        .update_in(cx, |editor, _, cx| {
-                            editor.status_message = Some(format!("Open folder failed: {error}"));
-                            cx.notify();
-                        })
-                        .ok();
-                    return;
-                }
-            };
-
-            let Some(path) = selected_paths.into_iter().next() else {
-                return;
-            };
-
-            editor
-                .update_in(cx, |editor, _, cx| {
-                    editor.set_file_browser_root(path);
-                    cx.notify();
-                })
-                .ok();
-        })
-        .detach();
     }
 
     fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
@@ -1255,98 +1189,30 @@ impl Hanji {
     }
 
     fn open_document(&mut self, _: &OpenDocument, window: &mut Window, cx: &mut Context<Self>) {
-        self.marked_range = None;
-        self.clear_selection_tracking();
         self.reset_caret_blink();
-
-        let discard_changes = if self.session.is_dirty() {
-            Some(window.prompt(
-                PromptLevel::Warning,
-                "Open another file?",
-                Some("Unsaved changes in the current document will be lost."),
-                &[PromptButton::cancel("Cancel"), PromptButton::ok("Open")],
-                cx,
-            ))
-        } else {
-            None
-        };
+        let selection = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: true,
+            multiple: false,
+            prompt: Some("Open".into()),
+        });
 
         cx.spawn_in(window, async move |editor, cx| {
-            if let Some(discard_changes) = discard_changes {
-                let Ok(answer) = discard_changes.await else {
-                    return;
-                };
-
-                if answer != OPEN_WITHOUT_SAVING_PROMPT_INDEX {
-                    return;
-                }
-            }
-
-            let selected_paths = match cx.update(|_, app| {
-                app.prompt_for_paths(PathPromptOptions {
-                    files: true,
-                    directories: false,
-                    multiple: false,
-                    prompt: Some("Open".into()),
-                })
-            }) {
-                Ok(selected_paths) => selected_paths,
-                Err(error) => {
-                    editor
-                        .update_in(cx, |editor, _, cx| {
-                            editor.status_message = Some(format!("Open failed: {error}"));
-                            cx.notify();
-                        })
-                        .ok();
-                    return;
-                }
-            };
-
-            let selected_paths = match selected_paths.await {
-                Ok(Ok(Some(paths))) => paths,
-                Ok(Ok(None)) => return,
-                Ok(Err(error)) => {
-                    editor
-                        .update_in(cx, |editor, _, cx| {
-                            editor.status_message = Some(format!("Open failed: {error}"));
-                            cx.notify();
-                        })
-                        .ok();
-                    return;
-                }
-                Err(error) => {
-                    editor
-                        .update_in(cx, |editor, _, cx| {
-                            editor.status_message = Some(format!("Open failed: {error}"));
-                            cx.notify();
-                        })
-                        .ok();
-                    return;
-                }
-            };
-
-            let Some(path) = selected_paths.into_iter().next() else {
-                return;
-            };
-
-            if let Err(message) = validate_open_document_path(&path) {
-                editor
-                    .update_in(cx, |editor, _, cx| {
-                        editor.status_message = Some(message.to_string());
-                        cx.notify();
-                    })
-                    .ok();
-                return;
-            }
-
-            let opened_session = DocumentSession::open(path);
+            let result = selection.await;
             editor
-                .update_in(cx, |editor, window, cx| match opened_session {
-                    Ok(session) => editor.replace_session(session, window, cx),
-                    Err(error) => {
-                        editor.status_message = Some(format!("Open failed: {error}"));
-                        cx.notify();
-                    }
+                .update_in(cx, |editor, window, cx| {
+                    let message = match result {
+                        Ok(Ok(paths)) => {
+                            if let Some(path) = paths.into_iter().flatten().next() {
+                                editor.open_local_document(path, OpenSource::Picker, window, cx);
+                            }
+                            return;
+                        }
+                        Ok(Err(error)) => error.to_string(),
+                        Err(error) => error.to_string(),
+                    };
+                    editor.status_message = Some(format!("Open failed: {message}"));
+                    cx.notify();
                 })
                 .ok();
         })
@@ -1356,19 +1222,34 @@ impl Hanji {
     fn open_local_document(
         &mut self,
         path: PathBuf,
-        fragment: Option<String>,
+        source: OpenSource,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.marked_range = None;
-        self.clear_selection_tracking();
-        self.reset_caret_blink();
-
+        if matches!(source, OpenSource::Picker) && path.is_dir() {
+            self.file_browser_root = Some(path);
+            self.status_message = None;
+            self.refresh_file_browser_files();
+            self.show_file_browser(window, cx);
+            return;
+        }
+        if self.session.on_disk() && path == self.session.path() {
+            if matches!(source, OpenSource::Picker) {
+                self.file_browser_root = file_browser_root_for_document(&path);
+                self.refresh_file_browser_files();
+                self.show_file_browser(window, cx);
+            }
+            return;
+        }
         if let Err(message) = validate_open_document_path(&path) {
             self.status_message = Some(message.to_string());
             cx.notify();
             return;
         }
+
+        self.marked_range = None;
+        self.clear_selection_tracking();
+        self.reset_caret_blink();
 
         let discard_changes = if self.session.is_dirty() {
             Some(window.prompt(
@@ -1397,9 +1278,17 @@ impl Hanji {
             editor
                 .update_in(cx, |editor, window, cx| match opened_session {
                     Ok(session) => {
+                        if matches!(source, OpenSource::Picker) {
+                            editor.file_browser_root =
+                                file_browser_root_for_document(session.path());
+                        }
                         editor.replace_session(session, window, cx);
-                        if let Some(fragment) = fragment {
-                            editor.jump_to_fragment(&fragment, window, cx);
+                        match source {
+                            OpenSource::Picker => editor.show_file_browser(window, cx),
+                            OpenSource::Link(fragment) => {
+                                editor.jump_to_fragment(&fragment, window, cx)
+                            }
+                            OpenSource::Sidebar => {}
                         }
                     }
                     Err(error) => {
@@ -1412,12 +1301,18 @@ impl Hanji {
         .detach();
     }
 
-    fn set_file_browser_root(&mut self, root: PathBuf) {
+    fn show_file_browser(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.file_browser_visible = true;
-        self.outline_visible = false;
-        self.file_browser_root = Some(root);
         self.file_browser_scroll.set_offset(point(px(0.0), px(0.0)));
-        self.refresh_file_browser_files();
+        if let Some(index) = self
+            .file_browser_files
+            .iter()
+            .position(|file| file.path == self.session.path())
+        {
+            self.file_browser_scroll.scroll_to_item(index);
+        }
+        self.animate_file_browser_width(window, cx);
+        cx.notify();
     }
 
     fn update_file_browser_root_for_session(&mut self) {
@@ -1453,7 +1348,7 @@ impl Hanji {
     fn refresh_file_browser_files(&mut self) {
         let Some(root) = self.file_browser_root.as_deref() else {
             self.file_browser_files.clear();
-            self.file_browser_status = Some("Open a folder to browse Markdown files.".to_string());
+            self.file_browser_status = Some("Choose a Markdown file or folder.".to_string());
             return;
         };
 
@@ -2401,7 +2296,14 @@ impl Hanji {
         let generation = self.file_browser_animation_generation;
         let start_width = self.file_browser_width;
         let target_width = self.target_file_browser_width();
-        let started_at = Instant::now();
+        let start_toggle = self.files_toggle_progress;
+        let target_toggle = if self.file_browser_visible { 1. } else { 0. };
+        if start_width == target_width {
+            return;
+        }
+        let duration = Duration::from_millis(FILE_BROWSER_ANIMATION_DURATION_MS);
+        let clock = cx.background_executor().clone();
+        let started_at = clock.now();
 
         cx.spawn_in(window, async move |editor, cx| {
             loop {
@@ -2410,24 +2312,27 @@ impl Hanji {
                         return false;
                     }
 
-                    let elapsed = started_at.elapsed();
-                    let next = animated_file_browser_width(start_width, target_width, elapsed);
-                    let should_continue =
-                        elapsed < Duration::from_millis(FILE_BROWSER_ANIMATION_DURATION_MS);
+                    let elapsed = clock.now() - started_at;
+                    if elapsed >= duration {
+                        editor.file_browser_width = target_width;
+                        editor.files_toggle_progress = target_toggle;
+                        cx.notify();
+                        return false;
+                    }
 
-                    if should_continue
+                    let progress = elapsed.div_duration_f32(duration);
+                    let next = animated_file_browser_width(start_width, target_width, progress);
+                    if next != target_width
                         && (editor.file_browser_width - next).abs() > FILE_BROWSER_ANIMATION_EPSILON
                     {
                         editor.file_browser_width = next;
-                        cx.notify();
-                    } else if !should_continue
-                        && (editor.file_browser_width - target_width).abs() > f32::EPSILON
-                    {
-                        editor.file_browser_width = target_width;
+                        // Keep the turn at a constant angular speed as the panel eases out.
+                        editor.files_toggle_progress =
+                            start_toggle + (target_toggle - start_toggle) * progress;
                         cx.notify();
                     }
 
-                    should_continue
+                    true
                 }) {
                     Ok(should_continue) => should_continue,
                     Err(_) => break,
@@ -2437,13 +2342,15 @@ impl Hanji {
                     break;
                 }
 
-                Timer::after(Duration::from_millis(FILE_BROWSER_ANIMATION_FRAME_MS)).await;
+                clock
+                    .timer(Duration::from_millis(FILE_BROWSER_ANIMATION_FRAME_MS))
+                    .await;
             }
         })
         .detach();
     }
 
-    fn render_welcome_view(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_welcome_view(&self) -> impl IntoElement {
         div()
             .id("welcome")
             .flex()
@@ -2479,219 +2386,94 @@ impl Hanji {
                             .gap_3()
                             .text_size(px(15.0))
                             .line_height(px(22.0))
-                            .child(self.render_welcome_action("Create", "⌘ N", NewDocument, cx))
-                            .child(self.render_welcome_action("Open", "⌘ O", OpenDocument, cx)),
+                            .child(navigation::welcome_link("Create (⌘ N)", NewDocument))
+                            .child(navigation::welcome_link("Open (⌘ O)", OpenDocument)),
                     ),
             )
     }
 
-    fn render_welcome_action(
-        &mut self,
-        label: &'static str,
-        shortcut: &'static str,
-        action: impl gpui::Action + 'static,
-        _cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let text = format!("{label} ({shortcut})");
-
-        div()
-            .id(label)
+    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let panel = div()
             .flex()
-            .items_center()
-            .text_color(rgb(LINK_TEXT_COLOR))
-            .underline()
-            .text_decoration_1()
-            .text_decoration_color(rgb(LINK_TEXT_COLOR))
-            .cursor_pointer()
-            .hover(|style| style.text_color(rgb(0xd1a900)))
-            .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
-            .child(text)
+            .flex_col()
+            .flex_shrink_0()
+            .w(px(FILE_BROWSER_WIDTH))
+            .h_full()
+            .min_h(px(0.))
+            .border_r_1()
+            .border_color(rgb(APP_DIVIDER_COLOR))
+            .p_4()
+            .font_family("Menlo")
+            .text_size(px(13.))
+            .line_height(px(20.))
+            .child(self.render_file_browser(cx));
+
+        // Clip a fixed-width column so its text stays in place during the slide.
+        div()
+            .flex()
+            .flex_shrink_0()
+            .w(px(self.file_browser_width.clamp(0., FILE_BROWSER_WIDTH)))
+            .h_full()
+            .overflow_hidden()
+            .child(panel)
     }
 
-    fn render_file_browser(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let panel_width = self.file_browser_width.clamp(0.0, FILE_BROWSER_WIDTH);
-        let root_label = self
-            .file_browser_root
-            .as_deref()
-            .map(folder_label)
-            .unwrap_or_else(|| "No folder".to_string());
+    fn render_file_browser(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mut files = div()
             .id("file-browser-files")
             .flex()
             .flex_1()
             .flex_col()
-            .gap_1()
-            .min_h(px(0.0))
+            .min_h(px(0.))
             .overflow_y_scroll()
-            .scrollbar_width(px(6.0))
+            .scrollbar_width(px(6.))
             .track_scroll(&self.file_browser_scroll);
 
-        if let Some(status) = self.file_browser_status.clone() {
-            files = files.child(
-                div()
-                    .px_2()
-                    .py_1()
-                    .text_xs()
-                    .line_height(px(16.0))
-                    .text_color(rgb(0x9ca3af))
-                    .child(status),
-            );
+        if let Some(status) = &self.file_browser_status {
+            files = files.child(div().text_color(rgb(0x6b7280)).child(status.clone()));
         } else {
-            let current_path = self.session.path().to_path_buf();
-            for file in self.file_browser_files.clone() {
-                let is_active = file.path == current_path;
-                files = files.child(self.render_file_browser_file(file, is_active, cx));
+            for file in &self.file_browser_files {
+                let path = file.path.clone();
+                files = files.child(
+                    navigation::file_link(file, path == self.session.path()).on_click(cx.listener(
+                        move |editor, _, window, cx| {
+                            editor.open_local_document(
+                                path.clone(),
+                                OpenSource::Sidebar,
+                                window,
+                                cx,
+                            );
+                        },
+                    )),
+                );
             }
         }
 
         div()
             .flex()
-            .flex_shrink_0()
-            .w(px(panel_width))
-            .h_full()
-            .min_h(px(0.0))
-            .overflow_hidden()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.))
             .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .flex_shrink_0()
-                    .w(px(FILE_BROWSER_WIDTH))
-                    .h_full()
-                    .min_h(px(0.0))
-                    .border_r_1()
-                    .border_color(rgb(APP_DIVIDER_COLOR))
-                    .bg(rgb(0xffffff))
-                    .px_3()
-                    .py_3()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .line_height(px(14.0))
-                                    .text_color(rgb(0x9ca3af))
-                                    .child("Folder"),
-                            )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .line_height(px(18.0))
-                                    .text_color(rgb(0x111111))
-                                    .whitespace_nowrap()
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .child(root_label),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(self.render_file_browser_button("Open File", OpenDocument, cx))
-                            .child(self.render_file_browser_button("Open Folder", OpenFolder, cx)),
-                    )
-                    .child(self.render_file_browser_button("Outline", ToggleOutline, cx))
-                    .child(files),
+                    .mb(px(14.))
+                    .child(navigation::link("Open", OpenDocument)),
             )
-    }
-
-    fn render_file_browser_button(
-        &mut self,
-        label: &'static str,
-        action: impl gpui::Action + 'static,
-        _cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        div()
-            .id(label)
-            .px_2()
-            .py_1()
-            .rounded(px(5.0))
-            .border_1()
-            .border_color(rgb(0xd1d5db))
-            .text_xs()
-            .line_height(px(16.0))
-            .text_color(rgb(0x111111))
-            .cursor_pointer()
-            .hover(|style| style.bg(rgb(0xf3f4f6)))
-            .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
-            .child(label)
-    }
-
-    fn render_file_browser_file(
-        &mut self,
-        file: MarkdownFile,
-        is_active: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let label = file.label.clone();
-        let id = SharedString::from(format!("file-browser-file:{label}"));
-        let path = file.path.clone();
-
-        div()
-            .id(id)
-            .px_2()
-            .py_1()
-            .rounded(px(5.0))
-            .line_height(px(18.0))
-            .text_sm()
-            .text_color(rgb(0x374151))
-            .cursor_pointer()
-            .whitespace_nowrap()
-            .overflow_hidden()
-            .text_ellipsis()
-            .hover(|style| style.bg(rgb(0xf3f4f6)))
-            .when(is_active, |row| {
-                row.bg(rgb(0xecfdf5)).text_color(rgb(0x111111))
+            .when_some(self.file_browser_root.as_deref(), |panel, root| {
+                let name = folder_label(root);
+                panel.child(
+                    div()
+                        .font_weight(FontWeight::BOLD)
+                        .text_size(px(14.))
+                        .mb(px(6.))
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(format!("{}/", name.trim_end_matches('/'))),
+                )
             })
-            .on_click(cx.listener(move |editor, _, window, cx| {
-                editor.open_local_document(path.clone(), None, window, cx);
-            }))
-            .child(label)
-    }
-
-    fn render_file_browser_toggle_button(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let panel_color = if self.file_browser_visible {
-            rgb(0x22c55e)
-        } else {
-            rgb(0x9ca3af)
-        };
-        let icon_border_color = if self.file_browser_visible {
-            rgb(0x16a34a)
-        } else {
-            rgb(0x9ca3af)
-        };
-
-        div()
-            .id("file-browser-toggle")
-            .w(px(28.0))
-            .h(px(STATUS_BAR_CONTROL_HEIGHT))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(5.0))
-            .cursor_pointer()
-            .hover(|style| style.bg(rgb(0xf3f4f6)))
-            .when(self.file_browser_visible, |button| button.bg(rgb(0xecfdf5)))
-            .on_click(cx.listener(|editor, _, window, cx| {
-                editor.toggle_file_browser(&ToggleFileBrowser, window, cx);
-            }))
-            .child(
-                div()
-                    .flex()
-                    .w(px(18.0))
-                    .h(px(14.0))
-                    .rounded(px(3.0))
-                    .border_1()
-                    .border_color(icon_border_color)
-                    .overflow_hidden()
-                    .child(div().w(px(6.0)).h_full().bg(panel_color))
-                    .child(div().flex_1().h_full().bg(rgb(0xffffff))),
-            )
+            .child(files)
     }
 }
 
@@ -2862,15 +2644,11 @@ impl Render for Hanji {
         let mut body = div().flex().flex_1().min_h(px(0.0)).w_full();
 
         if self.file_browser_visible || self.file_browser_width > FILE_BROWSER_ANIMATION_EPSILON {
-            if self.outline_visible {
-                body = body.child(self.render_outline(cx));
-            } else {
-                body = body.child(self.render_file_browser(cx));
-            }
+            body = body.child(self.render_sidebar(cx));
         }
 
         if self.welcome_visible {
-            body = body.child(self.render_welcome_view(cx));
+            body = body.child(self.render_welcome_view());
         } else {
             body = body.child(
                 div()
@@ -2960,7 +2738,6 @@ impl Render for Hanji {
             .on_action(cx.listener(Self::close_search))
             .on_action(cx.listener(Self::replace_one))
             .on_action(cx.listener(Self::replace_all))
-            .on_action(cx.listener(Self::toggle_outline))
             .on_action(cx.listener(Self::toggle_autosave))
             .on_action(cx.listener(Self::reload_document))
             .on_action(cx.listener(Self::insert_table))
@@ -2999,7 +2776,6 @@ impl Render for Hanji {
             }))
             .on_action(cx.listener(Self::toggle_source))
             .on_action(cx.listener(Self::toggle_file_browser))
-            .on_action(cx.listener(Self::open_folder))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::cut))
@@ -3030,14 +2806,14 @@ impl Render for Hanji {
                     .bg(rgb(0xffffff))
                     .pl(px(STATUS_BAR_LEFT_CONTENT_X))
                     .pr(px(18.0))
+                    .child(navigation::files_toggle(self.files_toggle_progress, cx))
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .child(self.render_file_browser_toggle_button(cx)),
-                    )
-                    .child(
-                        div()
+                            .ml_3()
+                            .min_w(px(0.))
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
                             .text_sm()
                             .text_color(rgb(0x6b7280))
                             .child(status_detail),
@@ -3068,21 +2844,16 @@ mod tests {
     }
 
     #[test]
-    fn file_browser_width_animation_uses_time_based_easing() {
-        let midpoint = Duration::from_millis(FILE_BROWSER_ANIMATION_DURATION_MS / 2);
-        let opening = animated_file_browser_width(0.0, FILE_BROWSER_WIDTH, midpoint);
-        let closing = animated_file_browser_width(FILE_BROWSER_WIDTH, 0.0, midpoint);
+    fn file_browser_width_animation_eases_out() {
+        let opening = animated_file_browser_width(0.0, FILE_BROWSER_WIDTH, 0.5);
+        let closing = animated_file_browser_width(FILE_BROWSER_WIDTH, 0.0, 0.5);
 
         assert!(opening > FILE_BROWSER_WIDTH / 2.0);
         assert!(opening < FILE_BROWSER_WIDTH);
         assert!(closing > 0.0);
         assert!(closing < FILE_BROWSER_WIDTH / 2.0);
         assert_eq!(
-            animated_file_browser_width(
-                0.0,
-                FILE_BROWSER_WIDTH,
-                Duration::from_millis(FILE_BROWSER_ANIMATION_DURATION_MS),
-            ),
+            animated_file_browser_width(0.0, FILE_BROWSER_WIDTH, 1.0),
             FILE_BROWSER_WIDTH
         );
     }

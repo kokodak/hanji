@@ -1,6 +1,171 @@
 use super::*;
 use percent_encoding::percent_decode_str;
 
+fn action_link(id: &'static str, action: impl gpui::Action + 'static) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .debug_selector(|| id.to_string())
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .h(px(STATUS_BAR_CONTROL_HEIGHT))
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .underline()
+        .text_decoration_1()
+        .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
+}
+
+pub(super) fn link(
+    label: &'static str,
+    action: impl gpui::Action + 'static,
+) -> impl IntoElement + Styled {
+    action_link(label, action)
+        .text_color(rgb(MARKDOWN_MARKER_COLOR))
+        .hover(|style| style.text_color(rgb(0x145522)))
+        .child(label)
+}
+
+// Rotate both chevrons around their shared vertical axis. Coordinates are in
+// character cells, with the origin halfway between the two glyphs.
+fn arrow_projection(progress: f32) -> impl Fn(f32, f32) -> (f32, f32) {
+    let (sin, cos) = (std::f32::consts::PI * progress).sin_cos();
+    move |x, y| {
+        let perspective = 8. / (8. + x * sin);
+        (x * cos * perspective, y * perspective)
+    }
+}
+
+fn turning_arrows(progress: f32, cell: Pixels) -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let project = arrow_projection(progress);
+            let vertex = |x, y| {
+                let (x, y) = project(x, y);
+                bounds.center() + point(cell * x, cell * y)
+            };
+            let mut arrows = gpui::PathBuilder::stroke(px(1.15));
+            for center in [-0.5, 0.5] {
+                arrows.move_to(vertex(center - 0.4, -0.34));
+                arrows.line_to(vertex(center + 0.4, 0.));
+                arrows.line_to(vertex(center - 0.4, 0.34));
+            }
+            if let Ok(path) = arrows.build() {
+                window.paint_path(path, window.text_style().color);
+            }
+        },
+    )
+    .absolute()
+    .left(cell * 6.)
+    .top(px(0.))
+    .w(cell * 2.)
+    .h_full()
+}
+
+pub(super) fn files_toggle(progress: f32, cx: &App) -> impl IntoElement {
+    let travel = smoothstep(progress);
+
+    // Slide one monospace line behind an eight-character window. Each copy
+    // of Files enters at the opposite edge as the other one leaves. Use
+    // the font's glyphs at rest and reserve their space during the turn.
+    let turning = progress > 0. && progress < 1.;
+    let strip = if turning {
+        "Files    Files"
+    } else if progress == 0. {
+        "Files >> Files"
+    } else {
+        "Files << Files"
+    };
+    let size = px(13.);
+    let text = cx.text_system();
+    let font = text.resolve_font(&gpui::font("Menlo"));
+    let cell = text.ch_advance(font, size).unwrap_or(px(8.));
+    let visible_width = cell * 8.;
+    let offset = cell * 6. * (travel - 1.);
+
+    action_link("files-toggle", ToggleFileBrowser)
+        .relative()
+        .w(visible_width)
+        .overflow_hidden()
+        .font_family("Menlo")
+        .text_size(size)
+        .line_height(px(18.))
+        .text_color(rgb(MARKDOWN_MARKER_COLOR))
+        .hover(|style| style.text_color(rgb(0x145522)))
+        .text_decoration_none()
+        .child(
+            div()
+                .debug_selector(|| "files-strip".into())
+                .relative()
+                .flex_shrink_0()
+                .left(offset)
+                .child(strip)
+                .when(turning, |row| row.child(turning_arrows(progress, cell))),
+        )
+        .child(
+            div()
+                .debug_selector(|| "files-underline".into())
+                .absolute()
+                .bottom(px(4.))
+                .left(px(0.))
+                .w_full()
+                .h(px(1.))
+                .bg(rgb(MARKDOWN_MARKER_COLOR)),
+        )
+}
+
+pub(super) fn welcome_link(
+    label: &'static str,
+    action: impl gpui::Action + 'static,
+) -> impl IntoElement {
+    action_link(label, action)
+        .text_color(rgb(LINK_TEXT_COLOR))
+        .text_decoration_color(rgb(LINK_TEXT_COLOR))
+        .hover(|style| style.text_color(rgb(0xd1a900)))
+        .child(label)
+}
+
+pub(super) fn file_link(file: &MarkdownFile, active: bool) -> gpui::Stateful<gpui::Div> {
+    let row = div()
+        .id(SharedString::from(format!(
+            "file-browser-file:{}",
+            file.label
+        )))
+        .flex_shrink_0()
+        .line_height(px(25.))
+        .cursor_pointer()
+        .text_color(rgb(LINK_TEXT_COLOR))
+        .hover(|style| style.text_color(rgb(0xd1a900)));
+    let name = div()
+        .min_w(px(0.))
+        .whitespace_nowrap()
+        .overflow_hidden()
+        .text_ellipsis()
+        .underline()
+        .text_decoration_1()
+        .text_decoration_color(rgb(LINK_TEXT_COLOR))
+        .child(file.label.clone());
+    if !active {
+        return row.child(name);
+    }
+
+    // Leave both markers visible when the filename needs an ellipsis.
+    let marker = |text: &'static str| {
+        div()
+            .debug_selector(|| text.to_string())
+            .flex_shrink_0()
+            .text_color(rgb(MARKDOWN_MARKER_COLOR))
+            .child(text)
+    };
+    row.flex()
+        .items_center()
+        .gap(px(7.))
+        .child(marker(">>"))
+        .child(name.font_weight(FontWeight::BOLD))
+        .child(marker("<<"))
+}
+
 pub(super) fn relative_path(raw: &str) -> Option<PathBuf> {
     let value = percent_decode_str(raw).decode_utf8().ok()?;
     if value.is_empty()
@@ -76,7 +241,7 @@ impl Hanji {
                 return true;
             }
             if path.canonicalize().ok() != current.canonicalize().ok() {
-                self.open_local_document(path, Some(fragment), window, cx);
+                self.open_local_document(path, OpenSource::Link(fragment), window, cx);
                 return true;
             }
         }
@@ -110,91 +275,34 @@ impl Hanji {
             cx.notify();
         }
     }
-
-    pub(super) fn toggle_outline(
-        &mut self,
-        _: &ToggleOutline,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.file_browser_visible = !self.file_browser_visible || !self.outline_visible;
-        self.outline_visible = self.file_browser_visible;
-        self.file_browser_scroll.set_offset(point(px(0.), px(0.)));
-        self.animate_file_browser_width(window, cx);
-        cx.notify();
-    }
-
-    pub(super) fn render_outline(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let entries = self.session.editor().outline();
-        let mut list = div()
-            .id("headings")
-            .flex_1()
-            .min_h(px(0.))
-            .overflow_y_scroll()
-            .track_scroll(&self.file_browser_scroll);
-        if entries.is_empty() {
-            list = list.child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(0x6b7280))
-                    .child("No headings"),
-            );
-        }
-        for item in entries {
-            list = list.child(
-                div()
-                    .id(("heading", item.offset))
-                    .pl(px(6. + (item.level - 1) as f32 * 12.))
-                    .py_1()
-                    .pr_1()
-                    .rounded(px(5.))
-                    .text_sm()
-                    .text_color(rgb(0x374151))
-                    .cursor_pointer()
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .hover(|style| style.bg(rgb(0xf3f4f6)))
-                    .on_click(cx.listener(move |editor, _, window, cx| {
-                        window.focus(&editor.focus_handle);
-                        editor.move_caret(item.offset, cx);
-                        editor.reveal_after_layout(window, cx);
-                    }))
-                    .child(item.title),
-            );
-        }
-        div()
-            .flex()
-            .flex_col()
-            .flex_shrink_0()
-            .w(px(self.file_browser_width))
-            .overflow_hidden()
-            .border_r_1()
-            .border_color(rgb(APP_DIVIDER_COLOR))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .size_full()
-                    .p_3()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .text_sm()
-                            .child("Outline")
-                            .child(self.render_file_browser_button("Files", ToggleFileBrowser, cx)),
-                    )
-                    .child(list),
-            )
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_arrows_turn_edge_on_and_mirror_around_their_center() {
+        let mut previous = 1.;
+        for step in 0..=20 {
+            let progress = step as f32 / 20.;
+            let project = arrow_projection(progress);
+            let (tip, baseline) = project(0.9, 0.);
+            let (back, top) = project(0.1, -0.34);
+            assert!(tip < previous);
+            assert_eq!(baseline, 0.);
+            assert_eq!(top, -project(0.1, 0.34).1);
+            match step {
+                0..10 => assert!(tip > back),
+                10 => assert!(tip.abs() < 0.0001 && back.abs() < 0.0001),
+                _ => assert!(tip < back),
+            }
+            let reverse = arrow_projection(1. - progress);
+            assert!((tip + reverse(0.9, 0.).0).abs() < 0.0001);
+            previous = tip;
+        }
+    }
+
     #[test]
     fn local_destinations_are_decoded_and_limited_to_markdown() {
         assert_eq!(

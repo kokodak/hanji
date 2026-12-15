@@ -216,6 +216,12 @@ impl Hanji {
         }
     }
 
+    fn search_button(label: &'static str, action: impl gpui::Action + 'static) -> impl IntoElement {
+        navigation::link(label, action)
+            .font_family("Menlo")
+            .text_xs()
+    }
+
     pub(super) fn render_search(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let search = self.search.as_ref().unwrap();
         let doc = self.session.editor();
@@ -244,12 +250,12 @@ impl Hanji {
             )));
         let replacement = search.replace.then(|| search.replacement.clone());
         row = row
-            .child(self.render_file_browser_button("Previous", FindPrevious, cx))
-            .child(self.render_file_browser_button("Next", FindNext, cx));
+            .child(Self::search_button("Previous", FindPrevious))
+            .child(Self::search_button("Next", FindNext));
         if replacement.is_none() {
-            row = row.child(self.render_file_browser_button("Replace…", FindReplace, cx));
+            row = row.child(Self::search_button("Replace…", FindReplace));
         }
-        panel = panel.child(row.child(self.render_file_browser_button("Done", CloseSearch, cx)));
+        panel = panel.child(row.child(Self::search_button("Done", CloseSearch)));
         if let Some(field) = replacement {
             panel = panel.child(
                 div()
@@ -257,8 +263,8 @@ impl Hanji {
                     .items_center()
                     .gap_2()
                     .child(field)
-                    .child(self.render_file_browser_button("Replace", ReplaceOne, cx))
-                    .child(self.render_file_browser_button("Replace All", ReplaceAll, cx)),
+                    .child(Self::search_button("Replace", ReplaceOne))
+                    .child(Self::search_button("Replace All", ReplaceAll)),
             );
         }
         panel

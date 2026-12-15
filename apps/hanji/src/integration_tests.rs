@@ -87,6 +87,187 @@ fn canceling_close_and_quit_keeps_unsaved_changes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn files_toggle_wraps_as_one_line_and_ignores_input_until_it_settles(cx: &mut TestAppContext) {
+    let (view, cx) = editor_window(cx, "# Title\n\nSome text");
+    let link = cx.debug_bounds("files-toggle").unwrap();
+    let underline = cx.debug_bounds("files-underline").unwrap();
+    assert_eq!(underline.left(), link.left());
+    assert_eq!(underline.right(), link.right());
+    let start = cx.debug_bounds("files-strip").unwrap();
+    let cell = link.size.width / 8.;
+    assert!((start.left() + cell * 6. - link.left()).abs() < px(1.));
+
+    let duration = Duration::from_millis(FILE_BROWSER_ANIMATION_DURATION_MS);
+    cx.simulate_click(start.center(), Default::default());
+    cx.simulate_click(link.center(), Default::default());
+    cx.background_executor.advance_clock(duration / 2);
+    view.update(cx, |view, _| {
+        assert!(view.file_browser_width > FILE_BROWSER_WIDTH / 2.);
+        assert!((view.files_toggle_progress - 0.5).abs() < 0.05);
+    });
+    let passing = cx.debug_bounds("files-strip").unwrap();
+    assert!(passing.left() > start.left());
+    assert_eq!(passing.top(), start.top());
+    // Both copies of Files are partially visible during the wrap.
+    assert!(passing.left() < link.left() && passing.left() + cell * 5. > link.left());
+    assert!(passing.right() > link.right() && passing.right() - cell * 5. < link.right());
+    assert_eq!(cx.debug_bounds("files-toggle").unwrap(), link);
+    assert_eq!(cx.debug_bounds("files-underline").unwrap(), underline);
+    cx.simulate_keystrokes("cmd-shift-e");
+    cx.background_executor.advance_clock(duration / 2);
+    cx.run_until_parked();
+    view.update(cx, |view, _| {
+        assert!(view.file_browser_visible);
+        assert_eq!(view.file_browser_width, FILE_BROWSER_WIDTH);
+        assert_eq!(view.files_toggle_progress, 1.);
+    });
+    let end = cx.debug_bounds("files-strip").unwrap();
+    assert_eq!(end.left(), link.left());
+    assert_eq!(end.top(), start.top());
+    assert_eq!(cx.debug_bounds("files-toggle").unwrap(), link);
+    assert_eq!(cx.debug_bounds("files-underline").unwrap(), underline);
+
+    cx.simulate_click(end.center(), Default::default());
+    cx.background_executor.advance_clock(duration / 2);
+    view.update(cx, |view, _| {
+        assert!(view.file_browser_width < FILE_BROWSER_WIDTH / 2.);
+        assert!((view.files_toggle_progress - 0.5).abs() < 0.05);
+    });
+    let returning = cx.debug_bounds("files-strip").unwrap();
+    assert!(returning.left() < end.left());
+    assert_eq!(returning.top(), end.top());
+    assert_eq!(cx.debug_bounds("files-underline").unwrap(), underline);
+    cx.background_executor
+        .advance_clock(duration / 2 - Duration::from_millis(1));
+    cx.simulate_click(link.center(), Default::default());
+    cx.simulate_keystrokes("cmd-shift-e");
+    cx.background_executor.advance_clock(duration);
+    cx.run_until_parked();
+    view.update(cx, |view, _| {
+        assert!(!view.file_browser_visible);
+        assert_eq!(view.file_browser_width, 0.);
+        assert_eq!(view.files_toggle_progress, 0.);
+        assert!(!view.session.is_dirty());
+    });
+    assert_eq!(cx.debug_bounds("files-strip").unwrap(), start);
+    cx.simulate_keystrokes("cmd-shift-e");
+    view.update(cx, |view, _| assert!(view.file_browser_visible));
+}
+
+#[gpui::test]
+fn welcome_open_accepts_a_folder_or_a_file_and_keeps_both_markers_visible(cx: &mut TestAppContext) {
+    use std::fs;
+    let root = env::temp_dir().join(format!("hanji-welcome-{}", process::id()));
+    let path = root.join("a-long-filename-that-cannot-fit-in-the-file-browser.md");
+    fs::create_dir(&root).unwrap();
+    fs::write(&path, "# Notes").unwrap();
+    let (view, cx) = editor_window(cx, "");
+    assert!(cx.debug_bounds("Open (⌘ O)").is_some());
+
+    view.update_in(cx, |editor, window, cx| {
+        editor.open_local_document(root.clone(), OpenSource::Picker, window, cx);
+        assert!(editor.welcome_visible && editor.file_browser_visible);
+        assert_eq!(editor.file_browser_files[0].path, path);
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("Open (⌘ O)").is_some());
+    assert!(cx.debug_bounds("Open").is_some());
+
+    let duration = Duration::from_millis(FILE_BROWSER_ANIMATION_DURATION_MS);
+    cx.background_executor.advance_clock(duration);
+    cx.simulate_keystrokes("cmd-shift-e");
+    cx.background_executor.advance_clock(duration);
+    view.update_in(cx, |editor, window, cx| {
+        assert!(!editor.file_browser_visible);
+        editor.open_local_document(path.clone(), OpenSource::Picker, window, cx);
+    });
+    cx.run_until_parked();
+    cx.background_executor.advance_clock(duration);
+    view.update(cx, |editor, _| {
+        assert!(!editor.welcome_visible && editor.file_browser_visible);
+        assert_eq!(editor.file_browser_root.as_ref(), Some(&root));
+        assert_eq!(editor.session.path(), path);
+        assert_eq!(editor.session.editor().source(), "# Notes");
+        assert_eq!(editor.file_browser_width, FILE_BROWSER_WIDTH);
+    });
+    cx.run_until_parked();
+    view.update(cx, |editor, _| {
+        assert_eq!(
+            editor.last_lines[0].range,
+            TextRange::new(0, "# Notes".len())
+        );
+    });
+    let left = cx.debug_bounds(">>").unwrap();
+    let right = cx.debug_bounds("<<").unwrap();
+    assert!(left.right() < right.left());
+    assert!(right.right() <= px(FILE_BROWSER_WIDTH));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn picker_shows_the_parent_folder_only_after_opening_the_file(cx: &mut TestAppContext) {
+    use std::fs;
+    let root = env::temp_dir().join(format!("hanji-open-{}", process::id()));
+    let folder = root.join("notes");
+    let path = folder.join("draft.md");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&folder).unwrap();
+    fs::write(&path, "Saved text").unwrap();
+    fs::write(folder.join("other.md"), "Other").unwrap();
+    let (view, cx) = editor_window(cx, "Note");
+    cx.simulate_input("My ");
+    let choose = |path: &Path, cx: &mut VisualTestContext| {
+        view.update_in(cx, |editor, window, cx| {
+            editor.open_local_document(path.to_path_buf(), OpenSource::Picker, window, cx)
+        });
+        cx.run_until_parked();
+    };
+
+    choose(&root, cx);
+    assert!(!cx.has_pending_prompt());
+    view.update(cx, |editor, _| {
+        assert!(editor.file_browser_visible);
+        assert_eq!(editor.file_browser_root.as_ref(), Some(&root));
+        assert_eq!(editor.file_browser_files[0].label, "notes/draft.md");
+        assert_eq!(editor.session.editor().source(), "My Note");
+        assert!(editor.session.is_dirty());
+    });
+
+    choose(&path, cx);
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    view.update(cx, |editor, _| {
+        assert_eq!(editor.file_browser_root.as_ref(), Some(&root));
+        assert!(editor.session.is_dirty());
+    });
+
+    cx.background_executor
+        .advance_clock(Duration::from_millis(FILE_BROWSER_ANIMATION_DURATION_MS));
+    cx.simulate_keystrokes("cmd-shift-e");
+    choose(&path, cx);
+    cx.simulate_prompt_answer("Open");
+    cx.run_until_parked();
+    view.update(cx, |editor, _| {
+        assert!(editor.file_browser_visible);
+        assert_eq!(editor.file_browser_root.as_ref(), Some(&folder));
+        assert_eq!(editor.file_browser_files[0].label, "draft.md");
+        assert_eq!(editor.file_browser_files[1].label, "other.md");
+        assert_eq!(editor.session.editor().source(), "Saved text");
+    });
+
+    cx.simulate_input("New ");
+    choose(&root, cx);
+    choose(&path, cx);
+    assert!(!cx.has_pending_prompt());
+    view.update(cx, |editor, _| {
+        assert_eq!(editor.file_browser_root.as_ref(), Some(&folder));
+        assert_eq!(editor.session.editor().source(), "New Saved text");
+        assert!(editor.session.is_dirty());
+    });
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
 fn link_navigation_and_view_shortcuts_leave_the_source_unchanged(cx: &mut TestAppContext) {
     let source = "# Title\n[Go](#details)\n## Details";
     let (view, cx) = editor_window(cx, source);
@@ -98,9 +279,9 @@ fn link_navigation_and_view_shortcuts_leave_the_source_unchanged(cx: &mut TestAp
             source.find("##").unwrap()
         );
     });
-    cx.simulate_keystrokes("cmd-shift-o cmd-shift-m");
+    cx.simulate_keystrokes("cmd-shift-e cmd-shift-m");
     view.update(cx, |view, _| {
-        assert!(view.outline_visible);
+        assert!(view.file_browser_visible);
         assert!(view.session.editor().source_mode());
         assert!(view.last_link_hitboxes.is_empty());
         assert!(!view.session.is_dirty());

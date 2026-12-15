@@ -16,7 +16,6 @@ pub(super) fn app_menus() -> Vec<Menu> {
             items: vec![
                 MenuItem::action("New", NewDocument),
                 MenuItem::action("Open…", OpenDocument),
-                MenuItem::action("Open Folder…", OpenFolder),
                 MenuItem::separator(),
                 MenuItem::action("Close", CloseDocument),
                 MenuItem::action("Save", Save),
@@ -77,7 +76,6 @@ pub(super) fn app_menus() -> Vec<Menu> {
             name: "View".into(),
             items: vec![
                 MenuItem::action("Toggle File Browser", ToggleFileBrowser),
-                MenuItem::action("Toggle Outline", ToggleOutline),
                 MenuItem::separator(),
                 MenuItem::action("Toggle Markdown Source", ToggleSource),
             ],

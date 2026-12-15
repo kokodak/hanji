@@ -9,11 +9,13 @@ The desktop app binds these shortcuts in [`main.rs`](../../apps/hanji/src/main.r
 | Action | Shortcut |
 | --- | --- |
 | New document | ⌘ N |
-| Open document | ⌘ O |
+| Open Markdown file or folder | ⌘ O |
 | Save | ⌘ S |
 | Save As | ⌘ Shift S |
 | Close document | ⌘ W |
 | Quit | ⌘ Q |
+
+**Open** accepts a Markdown file or a folder. Choosing a file opens it and shows its parent folder in **Files**. Choosing a folder updates the list and leaves the current document open.
 
 The File menu also offers **Toggle Auto Save** and **Reload from Disk…**. Auto Save starts off in each window and saves existing files after two idle seconds. Unsaved drafts are checkpointed separately for recovery on the next launch.
 
@@ -66,6 +68,5 @@ Copying a rectangle puts Markdown on the clipboard. Pasting it into a Hanji tabl
 
 | Action | Shortcut |
 | --- | --- |
-| Toggle heading outline | ⌘ Shift O |
 | Toggle Markdown source | ⌘ Shift M |
 | Toggle file browser | ⌘ Shift E |
