@@ -12,11 +12,12 @@ The currently implemented pipeline and cache boundary are documented in [Project
 
 ## Remaining Risks
 
-- Comparing source snapshots and rebuilding row metadata still take time proportional to the document length. Long unclosed fences and comments can force parsing through the end of the document.
-- An edit still copies the current buffer to validate the result before publishing it. A history entry spanning distant edits can retain a large unchanged region.
+- Adjacent edits repair affected blocks in place. Skipped revisions can still require a full source comparison. Long unclosed fences and comments can force parsing through the end of the document.
+- An edit still copies the current text and line starts. A history entry spanning distant edits can retain a large unchanged region.
+- Changing the line count can move the remaining block rows and shift later heading, image, and definition positions. Each new snapshot rebuilds borrowed reference targets and allocates a directory of cache pages.
 - Prefix sums may need updates for every following row when a measured height changes.
 - A single long source line has to be shaped as a unit.
-- Image discovery and some structural operations can still visit the entire document.
+- Image discovery still visits all candidate rows. Some structural operations can visit the entire document.
 
 ## Optimization Principles
 
@@ -73,7 +74,7 @@ Expected shape:
 
 ### 4. Narrow Measurement and Projection Invalidation
 
-Projection and text shaping should be cached per source line or block when the inputs are unchanged.
+The inline cache allocates slots in pages of 128 lines on demand. Projected lines borrow the current source and expire when it changes. Investigate reusing shaping or source-independent inline data outside the repaired range.
 
 Cache keys should account for:
 
@@ -120,17 +121,7 @@ Single edits build a new snapshot by copying the prefix, replacement, and suffix
 
 ### 8. Make Line Index Updates Incremental
 
-After each edit, the line index should not always rebuild from the entire text.
-
-Possible first step:
-
-- Update line starts after the edited range by applying the byte-length delta.
-- Replace only the line-start entries affected by the edited text.
-- Rebuild fully only as a fallback for complex multi-edit transactions.
-
-Longer-term option:
-
-- Evaluate a rope-backed text buffer if large edits and random line access remain expensive after incremental indexing.
+Single edits replace affected line starts and adjust following offsets by the byte-length delta. Multi-edit transactions still rebuild the line index. Measure the cost of copying and shifting line starts before introducing a different storage structure.
 
 ### 9. Keep Paste Responsive
 

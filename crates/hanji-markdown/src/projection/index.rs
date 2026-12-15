@@ -53,18 +53,24 @@ pub(super) fn complete(document: &Document) -> MarkdownProjection<'_> {
     MarkdownProjection { lines }
 }
 
+// A typical viewport touches only a few pages, even in very long documents.
+const PAGE_LINES: usize = 128;
+type LinePage<'a> = Box<[OnceLock<Box<ProjectedLine<'a>>>; PAGE_LINES]>;
+
 struct Cache<'a> {
     index: Index<'a>,
-    lines: Vec<OnceLock<Box<ProjectedLine<'a>>>>,
+    pages: Vec<OnceLock<LinePage<'a>>>,
     full: OnceLock<MarkdownProjection<'a>>,
 }
 
 impl<'a> Cache<'a> {
     fn new(document: &'a Document, blocks: blocks::BlockIndex) -> Self {
-        let lines = (0..blocks.rows.len()).map(|_| OnceLock::new()).collect();
+        let pages = (0..blocks.rows.len().div_ceil(PAGE_LINES))
+            .map(|_| OnceLock::new())
+            .collect();
         Self {
             index: Index::new(document, blocks),
-            lines,
+            pages,
             full: OnceLock::new(),
         }
     }
@@ -73,21 +79,21 @@ impl<'a> Cache<'a> {
         if let Some(full) = self.full.get() {
             return full.line(i);
         }
-        Some(
-            self.lines
-                .get(i)?
-                .get_or_init(|| Box::new(self.index.project(i))),
-        )
+        if i >= self.index.blocks.rows.len() {
+            return None;
+        }
+        let page = self.pages[i / PAGE_LINES]
+            .get_or_init(|| Box::new(std::array::from_fn(|_| OnceLock::new())));
+        Some(page[i % PAGE_LINES].get_or_init(|| Box::new(self.index.project(i))))
     }
 
     fn complete(&self) -> &MarkdownProjection<'a> {
         self.full.get_or_init(|| {
-            let lines = self
-                .lines
-                .iter()
-                .enumerate()
-                .map(|(i, cell)| {
-                    cell.get()
+            let lines = (0..self.index.blocks.rows.len())
+                .map(|i| {
+                    self.pages[i / PAGE_LINES]
+                        .get()
+                        .and_then(|page| page[i % PAGE_LINES].get())
                         .map_or_else(|| self.index.project(i), |line| (**line).clone())
                 })
                 .collect();
@@ -330,11 +336,48 @@ mod tests {
         index.snapshot.with_dependent(|_, cache| {
             assert!(cache.full.get().is_none());
             cache
-                .lines
+                .pages
                 .iter()
+                .filter_map(OnceLock::get)
+                .flat_map(|page| page.iter())
                 .filter(|cell| cell.get().is_some())
                 .count()
         })
+    }
+
+    #[test]
+    fn line_pages_are_lazy_and_the_last_page_does_not_extend_the_document() {
+        let mut doc = Document::new("Some **text**\n".repeat(PAGE_LINES * 4));
+        let mut index = MarkdownIndex::new(&doc, false);
+        let allocated = |index: &MarkdownIndex| {
+            index.snapshot.with_dependent(|_, cache| {
+                cache
+                    .pages
+                    .iter()
+                    .filter(|page| page.get().is_some())
+                    .count()
+            })
+        };
+        assert_eq!(allocated(&index), 0);
+        assert!(index.line(doc.line_count()).is_none());
+        assert_eq!(allocated(&index), 0);
+        for i in [
+            PAGE_LINES - 1,
+            PAGE_LINES,
+            PAGE_LINES + 1,
+            doc.line_count() - 1,
+        ] {
+            assert!(index.line(i).is_some());
+        }
+        assert_eq!(allocated(&index), 3);
+        assert_eq!(expanded(&index), 4);
+        assert_eq!(index.complete(), &project_document(&doc));
+        assert_eq!(allocated(&index), 3);
+        doc.apply(hanji_core::Transaction::insert(0, "new\n"))
+            .unwrap();
+        index.update(&doc);
+        assert_eq!(allocated(&index), 0);
+        assert_eq!(index.line(0).unwrap().source, "new");
     }
 
     #[test]

@@ -16,7 +16,7 @@ UTF-8 Markdown source
     -> paint
 ```
 
-`Editor::projection_index()` shares an immutable text snapshot across image discovery, layout, hit testing, and painting. The snapshot holds no undo history. The [block index](../../crates/hanji-markdown/src/projection/blocks.rs) records relative row positions within tables, fences, and comments. The [line cache](../../crates/hanji-markdown/src/projection/index.rs) parses inline syntax when a row is first requested. A selection change reuses those results. A mode switch discards the current index.
+`Editor::projection_index()` shares an immutable text snapshot across image discovery, layout, hit testing, and painting. The snapshot holds no undo history. The [block index](../../crates/hanji-markdown/src/projection/blocks.rs) records relative row positions within tables, fences, and comments. The [line cache](../../crates/hanji-markdown/src/projection/index.rs) allocates slots in pages of 128 lines on demand. It parses inline syntax only for requested rows. A selection change reuses those results. A mode switch discards the current index.
 
 ## Changes to the source
 
@@ -57,7 +57,7 @@ The [viewport cache](../../apps/hanji/src/renderer/viewport.rs) keeps cumulative
 
 The cache retains shaped lines only around the viewport. It drops them when the document revision, source mode, text style, or wrap width changes. Moving a selection invalidates intersecting rows and affected code blocks. Image rows are measured again so loading and live resizing stay visible. Prepaint builds snapshots and hitboxes for the measured range. Navigation to a distant caret requests the target row and refines the scroll position with measured bounds.
 
-Height estimates use block kinds and source lengths. Image discovery consults candidate rows across the document, including images outside the viewport. Snapshot comparison, copying row metadata, and rebuilding the definition and image indexes can still scale with document length. A single very long paragraph is measured as one source line.
+Height estimates use block kinds and source lengths. Image discovery consults candidate rows across the document, including images outside the viewport. Changing the number of lines can move the remaining rows and shift later candidate positions. Rebuilding borrowed reference targets costs time proportional to the definition count. A single very long paragraph is measured as one source line.
 
 ## Image Previews
 
