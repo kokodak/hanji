@@ -153,38 +153,58 @@ impl Document {
         join: bool,
     ) -> Result<bool, EditError> {
         let (edits, selection_after) = transaction.into_parts();
-        let after_text = Arc::new(self.buffer.edited(&edits)?);
-
         let selection_after = selection_after.unwrap_or_else(|| self.selection.clone());
-        selection_after.validate_for_buffer(&after_text)?;
+        let mut group = self
+            .undo_stack
+            .last_mut()
+            .filter(|_| join && self.redo_stack.is_empty());
+        let mut fresh = TextEdit::insert(0, "");
+        let continuing = group.is_some();
+        let inverse = group
+            .as_deref_mut()
+            .map_or(&mut fresh, |entry| &mut entry.inverse);
 
-        let before_text = std::mem::replace(&mut self.buffer, after_text);
-        let before_selection = std::mem::replace(&mut self.selection, selection_after);
-        let changed = edits
-            .iter()
-            .map(|edit| edit.range)
-            .reduce(|a, b| TextRange::new(a.start.min(b.start), a.end.max(b.end)));
-        self.last_edit = changed.map(|range| (Arc::downgrade(&before_text), range));
-        if join
-            && self.redo_stack.is_empty()
-            && let Some(entry) = self.undo_stack.last_mut()
+        // A replacement inside the active group only moves its end. Extending
+        // beyond it needs the original gap bytes, as do disjoint batch edits.
+        if let [edit] = edits.as_slice()
+            && (!continuing
+                || (inverse.range.start <= edit.range.start && edit.range.end <= inverse.range.end))
+            && let Some(buffer) = Arc::get_mut(&mut self.buffer)
         {
-            entry.record(changed, before_text.as_str(), self.buffer.len());
+            let rollback = buffer.replace_checked(edit, &selection_after)?;
+            if continuing {
+                inverse.range.end = inverse.range.end - edit.range.len() + edit.text.len();
+            } else {
+                *inverse = rollback;
+            }
+            // No snapshot of this buffer was retained by a reader.
+            self.last_edit = None;
+        } else {
+            let after_text = Arc::new(self.buffer.edited(&edits)?);
+            selection_after.validate_for_buffer(&after_text)?;
+            let changed = edits
+                .iter()
+                .map(|edit| edit.range)
+                .reduce(|a, b| TextRange::new(a.start.min(b.start), a.end.max(b.end)));
+            HistoryEntry::record(inverse, changed, self.buffer.as_str(), after_text.len());
+            self.last_edit = changed.map(|range| (Arc::downgrade(&self.buffer), range));
+            self.buffer = after_text;
+        }
+        let before_selection = std::mem::replace(&mut self.selection, selection_after);
+        if let Some(entry) = group {
             entry.after_selection = self.selection.clone();
             if entry.is_canceled(self.buffer.as_str()) {
                 self.undo_stack.pop();
                 return Ok(false);
             }
-            return Ok(true);
+        } else {
+            self.undo_stack.push(HistoryEntry {
+                inverse: fresh,
+                before_selection,
+                after_selection: self.selection.clone(),
+            });
+            self.redo_stack.clear();
         }
-        let mut entry = HistoryEntry {
-            inverse: TextEdit::insert(0, ""),
-            before_selection,
-            after_selection: self.selection.clone(),
-        };
-        entry.record(changed, before_text.as_str(), self.buffer.len());
-        self.undo_stack.push(entry);
-        self.redo_stack.clear();
         Ok(true)
     }
 
@@ -237,13 +257,12 @@ struct HistoryEntry {
 }
 
 impl HistoryEntry {
-    fn record(&mut self, changed: Option<TextRange>, before: &str, after_len: usize) {
+    fn record(edit: &mut TextEdit, changed: Option<TextRange>, before: &str, after_len: usize) {
         let Some(changed) = changed else {
             return;
         };
         // The previous inverse already holds the original bytes inside its range.
         // Only the edges newly covered by this transaction need to be saved.
-        let edit = &mut self.inverse;
         if edit.range.is_empty() && edit.text.is_empty() {
             edit.range = TextRange::caret(changed.start);
         }
@@ -279,6 +298,52 @@ impl HistoryEntry {
 mod tests {
     use super::*;
     use crate::TextRange;
+
+    #[test]
+    fn typing_reuses_storage_until_a_snapshot_must_be_preserved() {
+        let mut text = String::with_capacity(100_000);
+        text.push_str(&"abc\n".repeat(20_000));
+        let mut doc = Document::new(text);
+        let storage = doc.text().as_ptr();
+        for i in 0..32 {
+            doc.apply_grouped(Transaction::insert(40_000 + i, "x"), i > 0)
+                .unwrap();
+            assert_eq!(doc.text().as_ptr(), storage);
+        }
+        let saved = doc.snapshot();
+        doc.apply_grouped(Transaction::insert(40_032, "y"), true)
+            .unwrap();
+        assert_ne!(doc.text().as_ptr(), storage);
+        assert_eq!(&saved.text()[40_032..40_035], "abc");
+        assert_eq!(saved.line_range(10_001).unwrap().start, 40_036);
+        doc.undo().unwrap();
+        assert_eq!(doc.text(), "abc\n".repeat(20_000));
+        doc.redo().unwrap();
+        assert_eq!(&doc.text()[40_032..40_036], "yabc");
+    }
+
+    #[test]
+    fn failed_in_place_edits_restore_lines_graphemes_and_history() {
+        let mut doc = Document::new("abc\ndef");
+        doc.apply(Transaction::insert(1, "XY")).unwrap();
+        for (range, text, caret, join) in [
+            (TextRange::new(1, 3), "\n\n", 100, true),
+            (TextRange::new(2, 3), "\u{301}", 2, true),
+            (TextRange::new(4, 5), "\r", 5, false),
+        ] {
+            let before = (
+                doc.text().to_owned(),
+                doc.selection.clone(),
+                doc.undo_stack.clone(),
+            );
+            let transaction =
+                Transaction::replace(range, text).with_selection_after(Selection::caret(caret));
+            assert!(doc.apply_grouped(transaction, join).is_err());
+            assert_eq!(*doc.buffer, TextBuffer::new(before.0));
+            assert_eq!(doc.selection, before.1);
+            assert_eq!(doc.undo_stack, before.2);
+        }
+    }
 
     #[test]
     fn edit_bounds_belong_only_to_the_direct_predecessor() {

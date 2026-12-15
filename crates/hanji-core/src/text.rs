@@ -158,10 +158,36 @@ impl TextBuffer {
         Ok(())
     }
 
+    /// Keep only the removed bytes until the resulting selection is known to
+    /// be valid. Rolling back can cross a newly formed grapheme boundary.
+    pub(crate) fn replace_checked(
+        &mut self,
+        edit: &TextEdit,
+        selection: &crate::Selection,
+    ) -> Result<TextEdit, EditError> {
+        let removed = self.slice(edit.range)?;
+        let inverse = TextEdit::replace(
+            TextRange::new(edit.range.start, edit.range.start + edit.text.len()),
+            removed,
+        );
+        self.replace_validated(edit);
+        if let Err(error) = selection.validate_for_buffer(self) {
+            self.replace_validated(&inverse);
+            return Err(error);
+        }
+        Ok(inverse)
+    }
+
     // History can restore bytes inside a grapheme formed by a validated edit.
     // Such a boundary is valid UTF-8 but cannot be selected by the user.
     pub(crate) fn replace_validated(&mut self, edit: &TextEdit) {
         self.line_index.replace(edit);
+        // Bound spare capacity for large documents while amortizing typing.
+        let growth = edit.text.len().saturating_sub(edit.range.len());
+        if growth > self.text.capacity() - self.text.len() {
+            self.text
+                .reserve_exact(growth.max(self.text.len().min(64 * 1024)));
+        }
         self.text
             .replace_range(edit.range.start..edit.range.end, &edit.text);
     }
