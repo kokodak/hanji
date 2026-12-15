@@ -14,7 +14,7 @@ Hanji implements a focused, source-backed subset of Markdown. This is a behavior
 | Strikethrough | Exact double-tilde delimiters such as `~~text~~`. |
 | Inline code | Content enclosed by matching backtick runs; Markdown-looking content inside stays literal. |
 | Inline images | `![alt](path)` or `![](path)`. Show relative files and HTTPS images in place of image syntax. Supported formats are PNG, JPEG, GIF, WebP, BMP, and TIFF. |
-| Inline links | `[label](destination)` with an optional quoted title, or angle-bracket paths containing spaces. Full and collapsed reference links and images use document definitions such as `[id]: page.md`. |
+| Inline links | `[label](destination)` with an optional quoted title, or angle-bracket paths containing spaces. Full, collapsed and shortcut references (`[label][id]`, `[id][]`, `[id]`) work for links and images, including in table cells. Matching ignores case and collapses whitespace. |
 | Autolinks | Angle-bracket `http://` and `https://` URLs. |
 | Raw URLs | Plain HTTP and HTTPS URLs without source rewriting; common trailing punctuation is excluded. |
 | Escapes | Backslash before supported ASCII punctuation; the backslash hides when inactive. |
@@ -46,6 +46,7 @@ Unclosed fences, four-space indented non-list lines and HTML comment lines are k
 - HTTPS images load automatically in live preview, including in untitled documents. Opening a document can reveal your IP address and the requested URL to image hosts. The URL can include a query and need not have a file extension. The preview requires a direct HTTPS response on the default port from a domain name. Credentials, IP literals, local hostnames, private addresses, and redirects are unsupported. A failed request offers a retry.
 - Paste an image or drop raster files into a named document to insert relative links to new `assets/` files. Clipboard text takes precedence when present.
 - Links reveal their complete source when active.
+- Command+K in a reference selects the destination in its shared definition. Resizing an image with an implicit key makes the key explicit, for example `![chart|180][chart]`.
 - Relative `.md` links open against the saved document directory. A `#heading` fragment navigates within the current or linked document. Heading anchors are lowercase with punctuation removed, whitespace replaced by hyphens, and repeated anchors suffixed `-1`, `-2`, and so on.
 - Clicking supported HTTP or HTTPS link previews opens the system browser.
 - Raw URLs are styled and clickable without changing source.

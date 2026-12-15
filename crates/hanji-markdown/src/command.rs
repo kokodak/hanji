@@ -342,14 +342,18 @@ fn remove_ranges(source: &str, mut ranges: Vec<TextRange>) -> String {
 }
 
 fn existing_link_destination_range(index: &MarkdownIndex, range: TextRange) -> Option<TextRange> {
-    for inline in &index.line_at_offset(range.start)?.inlines {
+    let line = index.line_at_offset(range.start)?;
+    for inline in &line.inlines {
         let (MarkdownInline::Link { markers } | MarkdownInline::Image { markers }) = inline.kind
         else {
             continue;
         };
         let link_range = TextRange::new(markers.opening.start, markers.closing.end);
         if range_targets_source(range, link_range) {
-            return Some(markers.destination);
+            return Some(
+                line.reference_destination_range(inline.content_range.start)
+                    .unwrap_or(markers.destination),
+            );
         }
     }
     None

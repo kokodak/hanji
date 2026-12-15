@@ -38,7 +38,7 @@ impl Row {
     }
 
     pub(super) fn can_reference(&self) -> bool {
-        matches!(self.block, Block::Normal(_))
+        matches!(self.block, Block::Normal(_) | Block::Table { .. })
     }
 
     pub(super) fn kind(&self) -> MarkdownLine {

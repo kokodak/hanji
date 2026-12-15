@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 struct Index<'a> {
     document: &'a Document,
     rows: Vec<blocks::Row>,
-    definitions: HashMap<String, &'a str>,
+    definitions: HashMap<String, ReferenceTarget<'a>>,
     images: Vec<usize>,
     headings: Vec<usize>,
 }
@@ -18,7 +18,13 @@ impl<'a> Index<'a> {
         let mut headings = Vec::new();
         for (i, row) in rows.iter().enumerate() {
             if let Some((key, destination)) = row.definition(document, i) {
-                definitions.entry(key.to_lowercase()).or_insert(destination);
+                let start = destination.as_ptr().addr() - document.text().as_ptr().addr();
+                definitions
+                    .entry(reference_key(key))
+                    .or_insert(ReferenceTarget {
+                        text: destination,
+                        range: TextRange::new(start, start + destination.len()),
+                    });
             }
             if matches!(row.kind(), MarkdownLine::Heading { .. }) {
                 headings.push(i);
@@ -38,9 +44,7 @@ impl<'a> Index<'a> {
 
     fn project(&self, i: usize) -> ProjectedLine<'a> {
         let mut line = self.rows[i].project(self.document, i);
-        if !self.definitions.is_empty()
-            && self.rows[i].can_reference()
-            && line.source.contains("][")
+        if !self.definitions.is_empty() && self.rows[i].can_reference() && line.source.contains('[')
         {
             resolve_references(&mut line, &self.definitions);
         }

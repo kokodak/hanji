@@ -12,18 +12,16 @@ pub(super) struct Sizing {
     aspect: f32,
     default: f32,
     available: f32,
-    suffix: TextRange,
 }
 
 impl Sizing {
-    pub(super) fn new(w: f32, h: f32, available: f32, suffix: TextRange) -> Self {
+    pub(super) fn new(w: f32, h: f32, available: f32) -> Self {
         let aspect = w / h;
         let default = w.min(DEFAULT_MAX_HEIGHT * aspect).min(available);
         Self {
             aspect,
             default,
             available,
-            suffix,
         }
     }
 
@@ -150,8 +148,16 @@ impl Hanji {
         if self.session.revision() != resize.revision || (width - resize.original).abs() < 0.5 {
             return;
         }
-        let suffix = resize.sizing.suffix;
-        let value = format!("|{}", width.round().max(1.) as u32);
+        let Some((suffix, value)) = self
+            .session
+            .editor()
+            .projection_index()
+            .line_at_offset(resize.range.start)
+            .and_then(|line| line.inlines.iter().find(|i| i.source_range == resize.range))
+            .and_then(|inline| inline.image_width_edit(width.round() as u32))
+        else {
+            return;
+        };
         let end = resize.range.end - suffix.len() + value.len();
         self.session.end_undo_group();
         self.apply_text_input(
@@ -174,7 +180,7 @@ mod tests {
     fn landscape_drag_tracks_both_axes_without_jumping_at_the_diagonal() {
         let resize = Resize {
             range: TextRange::new(0, 10),
-            sizing: Sizing::new(400., 200., 800., TextRange::caret(2)),
+            sizing: Sizing::new(400., 200., 800.),
             origin: point(px(0.), px(0.)),
             original: 400.,
             width: 400.,
@@ -188,11 +194,11 @@ mod tests {
 
     #[test]
     fn preserve_aspect_at_both_scale_limits_and_fit_the_editor() {
-        let landscape = Sizing::new(1200., 600., 900., TextRange::caret(0));
+        let landscape = Sizing::new(1200., 600., 900.);
         assert_eq!(landscape.size(None), size(px(640.), px(320.)));
         assert_eq!(landscape.size(Some(5.)), size(px(160.), px(80.)));
         assert_eq!(landscape.size(Some(5000.)), size(px(900.), px(450.)));
-        let portrait = Sizing::new(100., 200., 900., TextRange::caret(0));
+        let portrait = Sizing::new(100., 200., 900.);
         assert_eq!(portrait.size(None), size(px(100.), px(200.)));
         assert_eq!(portrait.size(Some(5.)), size(px(25.), px(50.)));
         assert_eq!(portrait.size(Some(5000.)), size(px(200.), px(400.)));

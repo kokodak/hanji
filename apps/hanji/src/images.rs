@@ -102,15 +102,14 @@ fn sources(session: &DocumentSession, cache: &RemoteImages) -> Vec<(usize, Sourc
             let MarkdownInline::Image { markers } = inline.kind else {
                 return None;
             };
-            let url = line
-                .reference_destination(inline.content_range.start)
-                .unwrap_or(&doc.source()[markers.destination.start..markers.destination.end]);
+            let destination = line
+                .reference_destination_range(inline.content_range.start)
+                .unwrap_or(markers.destination);
+            let url = &doc.source()[destination.start..destination.end];
             let source = if let Some(url) = remote::destination(url) {
                 // A generated closing parenthesis can make a partially typed URL look complete.
                 let caret = doc.selection().head();
-                if (markers.destination.start..=markers.destination.end).contains(&caret)
-                    && !cache.contains(&url)
-                {
+                if (destination.start..=destination.end).contains(&caret) && !cache.contains(&url) {
                     return None;
                 }
                 Source::Remote(url)
@@ -204,15 +203,10 @@ impl Preview {
             Image::Ready(data) => {
                 let size = data.size(0);
                 let saved = inline.image_width();
-                let suffix = saved
-                    .map_or(TextRange::caret(inline.content_range.end), |(_, range)| {
-                        range
-                    });
                 let sizing = Sizing::new(
                     size.width.0.max(1) as f32,
                     size.height.0.max(1) as f32,
                     f32::from(width),
-                    suffix,
                 );
                 let width = draft.or_else(|| saved.map(|(value, _)| value as f32));
                 (

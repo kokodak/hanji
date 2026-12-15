@@ -1207,9 +1207,23 @@ mod pairing_tests {
         assert_eq!(e.selection().head(), 3);
     }
     #[test]
+    fn link_command_selects_only_the_shared_destination() {
+        for label in ["[go]", "[go][]", "[here][go]", "![chart][go]"] {
+            let s = format!("{label}\n\n[go]: <a b.md> \"Title\"");
+            let mut e = Editor::new(&s);
+            e.set_selection(TextSelection::caret(2)).unwrap();
+            e.execute(Command::InsertLink).unwrap();
+            assert_eq!(e.selected_source(), Some("a b.md"));
+            assert_eq!(e.source(), s);
+        }
+    }
+
+    #[test]
     fn pairs_skip_closers_and_keep_fence_completion() {
         for (input, expected) in [
             ("![x](a.png)", "![x](a.png)"),
+            ("![alt][id]", "![alt][id]"),
+            ("![alt][]", "![alt][]"),
             ("[a](b)", "[a](b)"),
             ("`x`", "`x`"),
             ("~~a~", "~~a~~"),

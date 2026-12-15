@@ -182,6 +182,24 @@ pub struct ProjectedInline<'a> {
 }
 
 impl ProjectedInline<'_> {
+    /// Expand implicit reference keys before changing the label they depend on.
+    pub fn image_width_edit(&self, width: u32) -> Option<(TextRange, String)> {
+        let MarkdownInline::Image { markers } = self.kind else {
+            return None;
+        };
+        let mut suffix = self
+            .image_width()
+            .map_or(TextRange::caret(self.content_range.end), |(_, r)| r);
+        let mut replacement = format!("|{}", width.max(1));
+        if markers.destination.is_empty() {
+            suffix.end = markers.closing.end;
+            replacement.push_str("][");
+            replacement.push_str(self.content);
+            replacement.push(']');
+        }
+        Some((suffix, replacement))
+    }
+
     /// The optional display width in pixels and the range of its `|width` suffix.
     pub fn image_width(&self) -> Option<(u32, TextRange)> {
         if !matches!(self.kind, MarkdownInline::Image { .. }) {
@@ -210,7 +228,13 @@ pub struct ProjectedLine<'a> {
     pub inlines: Vec<ProjectedInline<'a>>,
     style_ranges: Vec<ProjectedStyleRange>,
     table: Option<ProjectedTableLine>,
-    references: Vec<(usize, &'a str)>,
+    references: Vec<(usize, ReferenceTarget<'a>)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ReferenceTarget<'a> {
+    text: &'a str,
+    range: TextRange,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -243,6 +267,16 @@ impl ProjectedStyleRange {
 
 impl<'a> ProjectedLine<'a> {
     pub fn reference_destination(&self, label_start: usize) -> Option<&'a str> {
+        self.reference_target(label_start).map(|target| target.text)
+    }
+
+    /// Source range of the destination at the shared definition.
+    pub fn reference_destination_range(&self, label_start: usize) -> Option<TextRange> {
+        self.reference_target(label_start)
+            .map(|target| target.range)
+    }
+
+    fn reference_target(&self, label_start: usize) -> Option<ReferenceTarget<'a>> {
         self.references
             .iter()
             .find_map(|&(start, dest)| (start == label_start).then_some(dest))
@@ -1183,7 +1217,21 @@ pub fn project_document(document: &Document) -> MarkdownProjection<'_> {
     index::complete(document)
 }
 
-fn resolve_references<'a>(line: &mut ProjectedLine<'a>, definitions: &HashMap<String, &'a str>) {
+fn reference_key(label: &str) -> String {
+    let mut result = String::with_capacity(label.len());
+    for word in label.split_whitespace() {
+        if !result.is_empty() {
+            result.push(' ');
+        }
+        result.extend(word.chars().flat_map(char::to_lowercase));
+    }
+    result
+}
+
+fn resolve_references<'a>(
+    line: &mut ProjectedLine<'a>,
+    definitions: &HashMap<String, ReferenceTarget<'a>>,
+) {
     let mut output = Vec::new();
     for inline in std::mem::take(&mut line.inlines) {
         if inline.kind != MarkdownInline::Text || inline.style_markers.is_some() {
@@ -1196,19 +1244,33 @@ fn resolve_references<'a>(line: &mut ProjectedLine<'a>, definitions: &HashMap<St
         let mut search = 0;
         while let Some(i) = find_unescaped_byte(source, b'[', search, source.len()) {
             search = i + 1;
-            let Some(mid) = find_unescaped_byte(source, b']', search, source.len()) else {
+            let Some(mid) = source[search..]
+                .match_indices(['[', ']'])
+                .map(|(offset, _)| search + offset)
+                .find(|&offset| !is_escaped(source, offset))
+            else {
                 break;
             };
-            if source.as_bytes().get(mid + 1) != Some(&b'[') {
+            if source.as_bytes()[mid] == b'[' {
+                search = mid;
                 continue;
             }
-            let Some(end) = find_unescaped_byte(source, b']', mid + 2, source.len()) else {
-                break;
+            let label_start = search;
+            let label = &source[label_start..mid];
+            search = mid + 1;
+            let (end, key) = match source.as_bytes().get(search) {
+                Some(b'(') => continue,
+                Some(b'[') => {
+                    let Some(end) = find_unescaped_byte(source, b']', mid + 2, source.len()) else {
+                        break;
+                    };
+                    let id = &source[mid + 2..end];
+                    search = end + 1;
+                    (end, if id.is_empty() { label } else { id })
+                }
+                _ => (mid, label),
             };
-            let label = &source[search..mid];
-            let id = &source[mid + 2..end];
-            let key = if id.is_empty() { label } else { id };
-            let Some(&dest) = definitions.get(&key.trim().to_lowercase()) else {
+            let Some(&dest) = definitions.get(&reference_key(key)) else {
                 continue;
             };
             let image = i > pos && source.as_bytes()[i - 1] == b'!' && !is_escaped(source, i - 1);
@@ -1224,9 +1286,8 @@ fn resolve_references<'a>(line: &mut ProjectedLine<'a>, definitions: &HashMap<St
                 closing_start: end,
             };
             push_link_inline_with_style(&mut output, source, start, span, inline.style, None);
-            line.references.push((start + search, dest));
+            line.references.push((start + label_start, dest));
             pos = end + 1;
-            search = pos;
         }
         push_text_inline(&mut output, source, start, pos, source.len(), inline.style);
     }
@@ -3625,9 +3686,9 @@ fn push_link_inline_with_style<'a>(
     style: ProjectedInlineStyle,
     style_markers: Option<MarkdownMarkerRanges>,
 ) {
-    let mut destination_start = span.label_end + 2;
+    let mut destination_start = (span.label_end + 2).min(span.closing_start);
     let mut destination_end = span.closing_start;
-    if source.as_bytes()[span.label_end + 1] == b'(' {
+    if span.label_end != span.closing_start && source.as_bytes()[span.label_end + 1] == b'(' {
         let raw = &source[destination_start..destination_end];
         if let Some(target) = link_target(raw) {
             destination_start += usize::from(raw.starts_with('<'));
@@ -5498,6 +5559,43 @@ mod tests {
                 .iter()
                 .all(|inline| !matches!(inline.kind, MarkdownInline::Code { .. }))
         );
+    }
+
+    #[test]
+    fn resolve_shortcuts_and_table_references_without_rewriting_unknown_labels() {
+        let source = "[Doc] [doc][] [x][Doc] [Doc][missing] `[Doc]`\n\n| [A  B] | ![logo][pic] |\n| --- | --- |\n\n[doc]: page.md\n[a b]: file.md\n[pic]: img.png";
+        let d = Document::new(source);
+        let p = project_document(&d);
+        let row = &p.lines()[0];
+        assert_eq!(row.visible_text(), "Doc doc x [Doc][missing] [Doc]");
+        assert_eq!(
+            row.visible_text_revealing_source_in(Some(row.range)),
+            row.source
+        );
+        let table = &p.lines()[2];
+        for (label, target) in [("A  B", "file.md"), ("logo", "img.png")] {
+            let offset = source.find(label).unwrap();
+            assert_eq!(table.reference_destination(offset), Some(target));
+            let range = table.reference_destination_range(offset).unwrap();
+            assert_eq!(&source[range.start..range.end], target);
+        }
+    }
+
+    #[test]
+    fn resize_preserves_the_original_reference_key() {
+        for img in ["![logo]", "![logo][]", "![logo][logo]", "![logo|90][logo]"] {
+            let mut s = format!("{img}\n\n[logo]: pic.png");
+            let d = Document::new(&s);
+            let p = project_document(&d);
+            let (r, text) = p.lines()[0].inlines[0].image_width_edit(180).unwrap();
+            s.replace_range(r.start..r.end, &text);
+            assert_eq!(s, "![logo|180][logo]\n\n[logo]: pic.png");
+            let resized = Document::new(s);
+            assert_eq!(
+                project_document(&resized).reference_destination(2),
+                Some("pic.png")
+            );
+        }
     }
 
     #[test]

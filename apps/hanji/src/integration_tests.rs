@@ -294,6 +294,28 @@ fn double_clicking_an_image_reveals_just_its_source(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn resizing_a_collapsed_image_keeps_the_definition_and_undo(cx: &mut TestAppContext) {
+    let source = "![chart][]\n\n[chart]: https://example.org/a?q=1";
+    let (view, cx) = editor_window(cx, source);
+    let handle = view.update(cx, |view, _| {
+        view.last_images[0].bounds.bottom_right() - point(px(8.), px(8.))
+    });
+    cx.simulate_mouse_down(handle, MouseButton::Left, Default::default());
+    let target = handle - point(px(140.), px(140.));
+    cx.simulate_mouse_move(target, MouseButton::Left, Default::default());
+    cx.simulate_mouse_up(target, MouseButton::Left, Default::default());
+    view.update(cx, |v, _| {
+        assert_eq!(
+            v.session.editor().source(),
+            "![chart|180][chart]\n\n[chart]: https://example.org/a?q=1"
+        );
+        assert_eq!(v.last_images[0].bounds.size.width, px(180.));
+    });
+    cx.simulate_keystrokes("cmd-z");
+    view.update(cx, |v, _| assert_eq!(v.session.editor().source(), source));
+}
+
+#[gpui::test]
 fn resize_only_the_dragged_image_and_undo_once(cx: &mut TestAppContext) {
     let source = "![chart](https://example.org/a?q=1)\n![](https://example.org/a?q=1)";
     let (view, cx) = editor_window(cx, source);
