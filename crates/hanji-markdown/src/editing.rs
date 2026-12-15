@@ -26,12 +26,16 @@ pub fn blockquote_newline_edit_for_line(
     }
 
     let content_start = blockquote_content_start(line_source)?;
+    if range.start < line_range.start + content_start {
+        return None;
+    }
     let marker = &line_source[..content_start];
     let content = &line_source[content_start..];
 
-    if range.start >= line_range.start + content_start
-        && let Some(item) = list_item(content)
-    {
+    if let Some(item) = list_item(content) {
+        if range.start < line_range.start + content_start + item.content_start {
+            return None;
+        }
         if content[item.content_start..].trim().is_empty() {
             let caret = line_range.start + content_start;
             return Some((caret..line_range.end, String::new(), caret..caret));
@@ -62,6 +66,9 @@ pub fn list_newline_edit_for_line(
     }
 
     let list_item = list_item(line_source)?;
+    if range.start < line_range.start + list_item.content_start {
+        return None;
+    }
     let content = &line_source[list_item.content_start..];
 
     if content.trim().is_empty() {
@@ -90,6 +97,29 @@ pub fn list_newline_edit_for_line(
     let caret = range.start + replacement.len();
 
     Some((range.clone(), replacement, caret..caret))
+}
+
+/// Remove one visible prefix at the start of content, preserving outer markers.
+pub fn block_prefix_before(line: &crate::ProjectedLine<'_>, caret: usize) -> Option<Range<usize>> {
+    use crate::MarkdownLine;
+    let offset = caret.checked_sub(line.range.start)?;
+    let prefix = line.source.get(..offset)?;
+    let start = match line.kind {
+        MarkdownLine::Heading { .. } if crate::heading_content_start(line.source)? == offset => {
+            prefix.find('#')?
+        }
+        MarkdownLine::Blockquote if line.marker_range?.end == caret => prefix.rfind('>')?,
+        MarkdownLine::ListItem { task, .. } if line.marker_range?.end == caret => {
+            if task.is_some() {
+                prefix.rfind('[')?
+            } else {
+                let quote = blockquote_content_start(prefix).unwrap_or(0);
+                quote + list_indent_len(&prefix[quote..])
+            }
+        }
+        _ => return None,
+    };
+    Some(line.range.start + start..caret)
 }
 
 pub fn list_indent_edit(
@@ -239,25 +269,33 @@ pub(crate) fn renumber_indexed(
 ) -> Option<hanji_core::Transaction> {
     use crate::MarkdownLine;
     let current = document.line_index_at_offset(changed.start).ok()?;
-    let is_item = |i| matches!(projection.line_kind(i), Some(MarkdownLine::ListItem { .. }));
-    if !is_item(current) {
-        return None;
-    }
+    let row = |i| {
+        document
+            .line_range(i)
+            .map(|r| &document.text()[r.start..r.end])
+    };
+    let current_line = row(current)?;
+    let quote = &current_line[..blockquote_content_start(current_line).unwrap_or(0)];
+    let marker_at = |i| {
+        let MarkdownLine::ListItem { marker, .. } = projection.line_kind(i)? else {
+            return None;
+        };
+        let s = row(i)?;
+        (&s[..blockquote_content_start(s).unwrap_or(0)] == quote).then_some(marker)
+    };
+    marker_at(current)?;
     let mut start = current;
-    while start > 0 && is_item(start - 1) {
+    while start > 0 && marker_at(start - 1).is_some() {
         start -= 1;
     }
     let mut levels: Vec<(usize, OrderedListDelimiter, u64)> = Vec::new();
     let mut edits = Vec::new();
     for index in start..projection.line_count() {
-        let Some(MarkdownLine::ListItem { marker, .. }) = projection.line_kind(index) else {
+        let Some(marker) = marker_at(index) else {
             break;
         };
         let range = document.line_range(index)?;
-        let source = &document.text()[range.start..range.end];
-        if blockquote_content_start(source).is_some() {
-            break;
-        }
+        let source = &document.text()[range.start + quote.len()..range.end];
         let indent = list_indent_len(source);
         while levels.last().is_some_and(|level| level.0 > indent) {
             levels.pop();
@@ -289,7 +327,7 @@ pub(crate) fn renumber_indexed(
                 .bytes()
                 .take_while(u8::is_ascii_digit)
                 .count();
-            let pos = range.start + indent;
+            let pos = range.start + quote.len() + indent;
             edits.push(TextEdit::replace(
                 TextRange::new(pos, pos + digits),
                 next.to_string(),

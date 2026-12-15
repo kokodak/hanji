@@ -1,6 +1,4 @@
-use hanji_core::{
-    Document, EditError, EditorCommand as CoreCommand, Selection, TextEdit, Transaction,
-};
+use hanji_core::{Document, EditorCommand as CoreCommand, Selection, TextEdit, Transaction};
 use hanji_markdown::{
     ListIndentDirection, MarkdownCommand, MarkdownIndex, MarkdownLine, MarkdownProjection,
     blockquote_newline_edit_for_line, list_indent_edit, list_newline_edit_for_line,
@@ -262,7 +260,9 @@ impl Editor {
                 .document
                 .line_range(self.document.line_index_at_offset(old_range.start)?)
                 .unwrap();
-            hanji_markdown::list_item(&self.source()[line.start..line.end])
+            let source = &self.source()[line.start..line.end];
+            let quote = hanji_markdown::blockquote_content_start(source).unwrap_or(0);
+            hanji_markdown::list_item(&source[quote..])
         } else {
             None
         };
@@ -510,6 +510,13 @@ impl Editor {
         let source_range = range.start..range.end;
         let cell = self.table_cell_at_offset(range.start);
 
+        if range.is_empty()
+            && let Some(line) = self.projection_index().line_at_offset(range.start)
+            && let Some(prefix) = hanji_markdown::block_prefix_before(line, range.start)
+        {
+            let start = prefix.start;
+            return self.apply_replacement(prefix, String::new(), start..start);
+        }
         if range.is_empty() && cell.is_some_and(|cell| range.start <= cell.content_range.start) {
             return Ok(());
         }
@@ -593,47 +600,38 @@ impl Editor {
         let source_range = range.start..range.end;
 
         let eol = hanji_core::line_ending(self.source());
-        let table_edit = {
-            let projection = self.projection_index();
-            let index = self.document.line_index_at_offset(range.start)?;
-            let line = projection.line(index).ok_or(Error::InvalidRange)?;
-            if range.is_empty()
-                && range.start == line.range.end
-                && line.language_range().is_some()
-                && let Some(next) = projection.line(index + 1)
-                && next.source.is_empty()
-            {
-                self.document
-                    .set_selection(Selection::caret(next.range.start))?;
-                return Ok(());
-            }
-            if matches!(line.kind, MarkdownLine::CodeBlock { .. }) {
-                let prefix = &self.source()[line.range.start..range.start];
-                let indent = &prefix[..prefix.len() - prefix.trim_start_matches([' ', '\t']).len()];
-                let replacement = format!("{eol}{indent}");
-                let caret = range.start + replacement.len();
-                return self.apply_replacement(source_range, replacement, caret..caret);
-            }
-            table_newline_edit(line.table_cells(), &source_range)
-        };
-        if let Some((range, replacement, selection_after)) = table_edit {
-            self.apply_replacement(range, replacement, selection_after)?;
+        let projection = self.projection_index();
+        let index = self.document.line_index_at_offset(range.start)?;
+        let line = projection.line(index).ok_or(Error::InvalidRange)?;
+        if range.is_empty()
+            && range.start == line.range.end
+            && line.language_range().is_some()
+            && let Some(next) = projection.line(index + 1)
+            && next.source.is_empty()
+        {
+            self.document
+                .set_selection(Selection::caret(next.range.start))?;
             return Ok(());
         }
-
-        let line_index = self.document.line_index_at_offset(range.start)?;
-        let line_range = self
-            .document
-            .line_range(line_index)
-            .ok_or(EditError::InvalidRange)?;
-        let line_source = self
-            .source()
-            .get(line_range.start..line_range.end)
-            .ok_or(EditError::InvalidRange)?;
-
+        if matches!(line.kind, MarkdownLine::CodeBlock { .. }) {
+            let prefix = &self.source()[line.range.start..range.start];
+            let indent = &prefix[..prefix.len() - prefix.trim_start_matches([' ', '\t']).len()];
+            let replacement = format!("{eol}{indent}");
+            let caret = range.start + replacement.len();
+            return self.apply_replacement(source_range, replacement, caret..caret);
+        }
         if let Some((range, replacement, selection_after)) =
-            blockquote_newline_edit_for_line(line_source, line_range, &source_range)
-                .or_else(|| list_newline_edit_for_line(line_source, line_range, &source_range))
+            table_newline_edit(line.table_cells(), &source_range)
+        {
+            return self.apply_replacement(range, replacement, selection_after);
+        }
+
+        if matches!(
+            line.kind,
+            MarkdownLine::ListItem { .. } | MarkdownLine::Blockquote
+        ) && let Some((range, replacement, selection_after)) =
+            blockquote_newline_edit_for_line(line.source, line.range, &source_range)
+                .or_else(|| list_newline_edit_for_line(line.source, line.range, &source_range))
         {
             if let Some(rest) = replacement.strip_prefix('\n') {
                 let text = format!("{eol}{rest}");
@@ -1224,6 +1222,65 @@ mod pairing_tests {
 #[cfg(test)]
 mod list_tests {
     use super::*;
+    #[test]
+    fn enter_respects_prefix_boundaries_and_literal_rows() {
+        for src in [
+            "- task",
+            "1. ordered",
+            "> item",
+            "> 3) quoted",
+            "- [x] done",
+        ] {
+            let mut e = Editor::new(src);
+            e.execute(Command::InsertNewline).unwrap();
+            assert_eq!(e.source(), format!("\n{src}"));
+            e.execute(Command::Undo).unwrap();
+            assert_eq!(e.source(), src);
+        }
+        for src in ["```md\n- example", "<!--\n> example"] {
+            let mut e = Editor::new(src);
+            e.set_selection(TextSelection::caret(e.len())).unwrap();
+            e.execute(Command::InsertNewline).unwrap();
+            assert_eq!(e.source(), format!("{src}\n"));
+        }
+    }
+
+    #[test]
+    fn backspace_removes_one_marker_at_the_content_boundary() {
+        for (prefix, expected) in [
+            ("## ", ""),
+            ("> > ", "> "),
+            ("> 1. ", "> "),
+            ("- [x] ", "- "),
+            ("- ", ""),
+        ] {
+            let mut e = Editor::new(format!("{prefix}item"));
+            e.set_selection(TextSelection::caret(prefix.len())).unwrap();
+            e.execute(Command::DeleteBackward).unwrap();
+            assert_eq!(e.source(), format!("{expected}item"));
+            assert_eq!(e.selection().head(), expected.len());
+            e.execute(Command::Undo).unwrap();
+            assert_eq!(e.source(), format!("{prefix}item"));
+            e.set_source_mode(true);
+            e.execute(Command::DeleteBackward).unwrap();
+            assert_eq!(e.source(), format!("{}item", &prefix[..prefix.len() - 1]));
+        }
+    }
+
+    #[test]
+    fn quoted_numbering_stops_at_the_quote_boundary() {
+        let src = "1. a\r\n> 8. b\r\n> 9. c\r\n> > 4. d\r\n2. e";
+        let mut e = Editor::new(src);
+        e.set_selection(TextSelection::caret(src.find('b').unwrap() + 1))
+            .unwrap();
+        e.execute(Command::InsertNewline).unwrap();
+        assert_eq!(
+            e.source(),
+            "1. a\r\n> 8. b\r\n> 9. \r\n> 10. c\r\n> > 4. d\r\n2. e"
+        );
+        e.execute(Command::Undo).unwrap();
+        assert_eq!(e.source(), src);
+    }
     #[test]
     fn renumber_siblings_in_one_undo_across_nested_items() {
         let s = "8. a\r\n9. b\r\n  1. sub\r\n10. c\r\n\r\n7. other";
