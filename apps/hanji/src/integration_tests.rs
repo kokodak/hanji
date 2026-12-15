@@ -1,6 +1,9 @@
 use super::*;
 use gpui::{Entity, TestAppContext, VisualTestContext};
 
+#[cfg(target_os = "macos")]
+mod benchmark;
+
 fn editor_window<'a>(
     cx: &'a mut TestAppContext,
     source: &str,

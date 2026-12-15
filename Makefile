@@ -1,4 +1,4 @@
-.PHONY: help app check-app check-docs build-app package-macos test metal
+.PHONY: help app check-app check-docs build-app package-macos test benchmark metal
 
 METAL_TOOLCHAIN ?=
 FILE ?=
@@ -16,6 +16,7 @@ help:
 	@printf "  make package-macos     Build a macOS app bundle and DMG\n"
 	@printf "  make package-macos VERSION=0.1.0\n"
 	@printf "  make test              Test Rust core crates\n"
+	@printf "  make benchmark         Measure Hanji in release-mode GPUI tests on macOS\n"
 	@printf "  make metal             Install/show the Metal Toolchain\n"
 
 app:
@@ -82,6 +83,20 @@ package-macos:
 
 test:
 	cargo test --workspace --exclude hanji
+
+benchmark:
+	@metal_toolchain="$$HANJI_METAL_TOOLCHAIN"; \
+	if [ -z "$$metal_toolchain" ]; then \
+		metal_toolchain="$$(xcodebuild -showComponent MetalToolchain 2>/dev/null | sed -n 's/^Toolchain Identifier: //p')"; \
+	fi; \
+	if [ -n "$$metal_toolchain" ]; then \
+		export TOOLCHAINS="$$metal_toolchain,com.apple.dt.toolchain.XcodeDefault"; \
+	fi; \
+	if [ -n "$$HANJI_FILE" ]; then \
+		python3 -B scripts/benchmarks/run.py --input "$$HANJI_FILE" --output target/benchmarks/custom; \
+	else \
+		python3 -B scripts/benchmarks/run.py; \
+	fi
 
 metal:
 	xcodebuild -downloadComponent MetalToolchain -exportPath /private/tmp/HanjiMetalToolchain

@@ -2,13 +2,15 @@
 
 Status: Proposed
 
-Progress: The local Rust and GPUI scenarios below are available. Broader fixture coverage and automated performance budgets remain open.
+Progress: [Release-mode GPUI measurements](../development/benchmarks.md) cover deterministic inputs, test-window initialization, new documents, opening, typing, scrolling and memory. Display timing and automated performance budgets remain open.
 
 Performance work needs repeatable measurement before and after each change. The benchmark suite should follow the same boundaries as the product architecture: core text edits, Markdown projection, renderer preparation, and app-level interaction.
 
 This plan supports [Large Document Performance](large-document-performance.md). Microbenchmarks identify hot paths, while user-facing budgets come from complete scenarios such as paste, scroll, type, select, and caret movement.
 
 ## Repeatable Local Checks
+
+Use `make benchmark` for the repeatable macOS test suite. The [benchmark guide](../development/benchmarks.md) describes the fixtures, output and measurement boundaries.
 
 Use `cargo run --locked --offline --release -p hanji-editor --example benchmark` to measure paste, a complete projection, ten caret moves, an edit with undo, and typing with a warm viewport. The viewport scenario inserts one character near the middle and reads the surrounding 100 projected lines after each edit. It excludes font shaping and painting. It reports medians and maxima across eleven samples with deterministic 1 and 5 MiB inputs.
 
