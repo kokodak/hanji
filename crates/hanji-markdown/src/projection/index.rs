@@ -6,46 +6,38 @@ use std::sync::OnceLock;
 
 struct Index<'a> {
     document: &'a Document,
-    rows: Vec<blocks::Row>,
+    blocks: blocks::BlockIndex,
     definitions: HashMap<String, ReferenceTarget<'a>>,
-    images: Vec<usize>,
-    headings: Vec<usize>,
 }
 
 impl<'a> Index<'a> {
-    fn new(document: &'a Document, rows: Vec<blocks::Row>) -> Self {
+    fn new(document: &'a Document, blocks: blocks::BlockIndex) -> Self {
+        // Targets borrow the new text, even when the definition itself did not change.
         let mut definitions = HashMap::new();
-        let mut images = Vec::new();
-        let mut headings = Vec::new();
-        for (i, row) in rows.iter().enumerate() {
-            if let Some((key, destination)) = row.definition(document, i) {
-                let start = destination.as_ptr().addr() - document.text().as_ptr().addr();
-                definitions
-                    .entry(reference_key(key))
-                    .or_insert(ReferenceTarget {
-                        text: destination,
-                        range: TextRange::new(start, start + destination.len()),
-                    });
-            }
-            if matches!(row.kind(), MarkdownLine::Heading { .. }) {
-                headings.push(i);
-            }
-            if row.may_have_image {
-                images.push(i);
-            }
+        for &i in &blocks.definitions {
+            let (key, destination) = blocks.rows[i]
+                .definition(document, i)
+                .expect("indexed definition");
+            let start = destination.as_ptr().addr() - document.text().as_ptr().addr();
+            definitions
+                .entry(reference_key(key))
+                .or_insert(ReferenceTarget {
+                    text: destination,
+                    range: TextRange::new(start, start + destination.len()),
+                });
         }
         Self {
             document,
-            rows,
+            blocks,
             definitions,
-            images,
-            headings,
         }
     }
 
     fn project(&self, i: usize) -> ProjectedLine<'a> {
-        let mut line = self.rows[i].project(self.document, i);
-        if !self.definitions.is_empty() && self.rows[i].can_reference() && line.source.contains('[')
+        let mut line = self.blocks.rows[i].project(self.document, i);
+        if !self.definitions.is_empty()
+            && self.blocks.rows[i].can_reference()
+            && line.source.contains('[')
         {
             resolve_references(&mut line, &self.definitions);
         }
@@ -55,7 +47,9 @@ impl<'a> Index<'a> {
 
 pub(super) fn complete(document: &Document) -> MarkdownProjection<'_> {
     let index = Index::new(document, blocks::index(document));
-    let lines = (0..index.rows.len()).map(|i| index.project(i)).collect();
+    let lines = (0..index.blocks.rows.len())
+        .map(|i| index.project(i))
+        .collect();
     MarkdownProjection { lines }
 }
 
@@ -66,10 +60,10 @@ struct Cache<'a> {
 }
 
 impl<'a> Cache<'a> {
-    fn new(document: &'a Document, rows: Vec<blocks::Row>) -> Self {
-        let lines = (0..rows.len()).map(|_| OnceLock::new()).collect();
+    fn new(document: &'a Document, blocks: blocks::BlockIndex) -> Self {
+        let lines = (0..blocks.rows.len()).map(|_| OnceLock::new()).collect();
         Self {
-            index: Index::new(document, rows),
+            index: Index::new(document, blocks),
             lines,
             full: OnceLock::new(),
         }
@@ -127,16 +121,16 @@ impl std::fmt::Debug for MarkdownIndex {
 
 impl MarkdownIndex {
     pub fn new(document: &Document, source_mode: bool) -> Self {
-        let rows = if source_mode {
-            vec![blocks::Row::literal(); document.line_count()]
+        let blocks = if source_mode {
+            blocks::BlockIndex::literal(document.line_count())
         } else {
             blocks::index(document)
         };
-        Self::from_rows(document, rows, source_mode)
+        Self::from_blocks(document, blocks, source_mode)
     }
 
-    fn from_rows(document: &Document, rows: Vec<blocks::Row>, source_mode: bool) -> Self {
-        let snapshot = Snapshot::new(document.snapshot(), |owner| Cache::new(owner, rows));
+    fn from_blocks(document: &Document, blocks: blocks::BlockIndex, source_mode: bool) -> Self {
+        let snapshot = Snapshot::new(document.snapshot(), |owner| Cache::new(owner, blocks));
         Self {
             snapshot,
             source_mode,
@@ -157,10 +151,12 @@ impl MarkdownIndex {
             *self = Self::new(document, true);
             return;
         }
-        let (rows, _) = self.snapshot.with_dependent(|previous, cache| {
-            blocks::repair(previous, &cache.index.rows, document)
+        let blocks = self.snapshot.with_dependent_mut(|previous, cache| {
+            let mut blocks = std::mem::take(&mut cache.index.blocks);
+            blocks::repair(previous, &mut blocks, document);
+            blocks
         });
-        *self = Self::from_rows(document, rows, false);
+        *self = Self::from_blocks(document, blocks, false);
     }
 
     pub fn line_count(&self) -> usize {
@@ -169,7 +165,7 @@ impl MarkdownIndex {
 
     pub fn line_kind(&self, index: usize) -> Option<MarkdownLine> {
         self.snapshot
-            .with_dependent(|_, cache| cache.index.rows.get(index).map(blocks::Row::kind))
+            .with_dependent(|_, cache| cache.index.blocks.rows.get(index).map(blocks::Row::kind))
     }
 
     pub fn line(&self, index: usize) -> Option<&ProjectedLine<'_>> {
@@ -179,7 +175,7 @@ impl MarkdownIndex {
     pub fn heading_lines(&self) -> impl Iterator<Item = &ProjectedLine<'_>> {
         let rows = self
             .snapshot
-            .with_dependent(|_, cache| &cache.index.headings);
+            .with_dependent(|_, cache| &cache.index.blocks.headings);
         rows.iter().filter_map(|&i| self.line(i))
     }
 
@@ -196,7 +192,7 @@ impl MarkdownIndex {
     pub fn table_lines(&self, offset: usize) -> impl Iterator<Item = &ProjectedLine<'_>> {
         let rows = self.snapshot.with_dependent(|document, cache| {
             let i = document.line_index_at_offset(offset).ok()?;
-            cache.index.rows.get(i)?.table_rows(i)
+            cache.index.blocks.rows.get(i)?.table_rows(i)
         });
         rows.unwrap_or_default().filter_map(|i| self.line(i))
     }
@@ -208,7 +204,9 @@ impl MarkdownIndex {
         let document = self.snapshot.borrow_owner();
         let first = document.line_index_at_offset(selection.start)?;
         let last = document.line_index_at_offset(selection.end)?;
-        let rows = self.snapshot.with_dependent(|_, cache| &cache.index.rows);
+        let rows = self
+            .snapshot
+            .with_dependent(|_, cache| &cache.index.blocks.rows);
         Ok((first..=last).filter_map(move |i| {
             if !rows.get(i)?.can_format_line() {
                 return None;
@@ -232,7 +230,7 @@ impl MarkdownIndex {
     fn marker_source(&self, offset: usize) -> Option<&str> {
         self.snapshot.with_dependent(|document, cache| {
             let i = document.line_index_at_offset(offset).ok()?;
-            let row = cache.index.rows.get(i)?;
+            let row = cache.index.blocks.rows.get(i)?;
             row.allows_markers(document_line(document, i).1)
                 .then_some(document.text())
         })
@@ -313,7 +311,9 @@ impl MarkdownIndex {
     }
 
     pub fn image_lines(&self) -> impl Iterator<Item = &ProjectedLine<'_>> {
-        let rows = self.snapshot.with_dependent(|_, cache| &cache.index.images);
+        let rows = self
+            .snapshot
+            .with_dependent(|_, cache| &cache.index.blocks.images);
         rows.iter().filter_map(|&i| self.line(i))
     }
 
@@ -394,6 +394,44 @@ mod tests {
     }
 
     #[test]
+    fn positions_and_references_follow_edits_and_history() {
+        use hanji_core::Transaction;
+
+        let mut doc = Document::new(
+            "# Title\n![a][id]\n[id]: first.png\n[id]: second.png\n\n# Tail\n![b][id]\n",
+        );
+        let mut index = MarkdownIndex::new(&doc, false);
+        let check = |index: &mut MarkdownIndex, doc: &Document| {
+            index.update(doc);
+            let fresh = MarkdownIndex::new(doc, false);
+            assert!(index.heading_lines().eq(fresh.heading_lines()));
+            assert!(index.image_lines().eq(fresh.image_lines()));
+            assert_eq!(index.complete(), fresh.complete());
+        };
+        check(&mut index, &doc);
+        for (find, replacement) in [
+            ("Title", "A much longer title"),
+            ("[id]: first.png\n", ""),
+            ("# Tail", "## Added\n![new](image.jpg)\n# Tail"),
+            ("![a][id]", "<!--\n![a][id]"),
+            ("# Tail", "-->\n# Tail"),
+            ("<!--", "[id]: restored.png"),
+        ] {
+            let start = doc.text().find(find).unwrap();
+            doc.apply(Transaction::replace(
+                TextRange::new(start, start + find.len()),
+                replacement,
+            ))
+            .unwrap();
+            check(&mut index, &doc);
+            doc.undo().unwrap();
+            check(&mut index, &doc);
+            doc.redo().unwrap();
+            check(&mut index, &doc);
+        }
+    }
+
+    #[test]
     fn edits_match_a_fresh_parse_across_block_and_reference_boundaries() {
         let parts = [
             "",
@@ -434,6 +472,9 @@ mod tests {
             }
             let document = Document::new(lines.join("\n"));
             index.update(&document);
+            index.snapshot.with_dependent(|_, cache| {
+                assert_eq!(cache.index.blocks, blocks::index(&document), "step {step}");
+            });
             let expected = project_document(&document);
             assert_eq!(index.line_count(), expected.lines().len());
             for (i, line) in expected.lines().iter().enumerate() {

@@ -1,6 +1,7 @@
 //! Block boundaries are relative to each row. A splice can move an unchanged
 //! block without rewriting absolute byte ranges or retaining old source slices.
 use super::*;
+use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Block {
@@ -16,7 +17,6 @@ pub(super) struct Row {
     block: Block,
     offset: usize,
     count: usize,
-    pub(super) may_have_image: bool,
 }
 
 impl Row {
@@ -25,7 +25,6 @@ impl Row {
             block: Block::Literal,
             offset: 0,
             count: 1,
-            may_have_image: false,
         }
     }
 
@@ -120,12 +119,51 @@ impl Row {
     }
 }
 
-pub(super) fn index(document: &Document) -> Vec<Row> {
-    let mut rows = Vec::with_capacity(document.line_count());
-    while rows.len() < document.line_count() {
-        append_block(document, &mut rows);
+/// Only positions and block classifications can move across source snapshots.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct BlockIndex {
+    pub(super) rows: Vec<Row>,
+    pub(super) images: Vec<usize>,
+    pub(super) headings: Vec<usize>,
+    pub(super) definitions: Vec<usize>,
+}
+
+impl BlockIndex {
+    pub(super) fn literal(count: usize) -> Self {
+        Self {
+            rows: vec![Row::literal(); count],
+            ..Self::default()
+        }
     }
-    rows
+
+    fn append_block(&mut self, document: &Document, start: usize) {
+        let (block, count) = read_block(document, start);
+        match block {
+            Block::Definition => self.definitions.push(start),
+            Block::Normal(MarkdownLine::Heading { .. }) => self.headings.push(start),
+            _ => {}
+        }
+        for offset in 0..count {
+            let row = Row {
+                block,
+                offset,
+                count,
+            };
+            if row.can_reference() && document_line(document, start + offset).1.contains("![") {
+                self.images.push(start + offset);
+            }
+            self.rows.push(row);
+        }
+    }
+}
+
+pub(super) fn index(document: &Document) -> BlockIndex {
+    let mut blocks = BlockIndex::default();
+    blocks.rows.reserve(document.line_count());
+    while blocks.rows.len() < document.line_count() {
+        blocks.append_block(document, blocks.rows.len());
+    }
+    blocks
 }
 
 fn unchanged_edges(previous: &Document, document: &Document) -> (usize, usize) {
@@ -148,44 +186,54 @@ fn unchanged_edges(previous: &Document, document: &Document) -> (usize, usize) {
 /// header depends on its delimiter and a table can grow by one or more rows.
 pub(super) fn repair(
     previous: &Document,
-    old: &[Row],
+    index: &mut BlockIndex,
     document: &Document,
-) -> (Vec<Row>, std::ops::Range<usize>) {
+) -> Range<usize> {
     let n = document.line_count();
     let (prefix, suffix) = unchanged_edges(previous, document);
     let lookbehind = prefix.saturating_sub(1);
-    let start = lookbehind - old[lookbehind].offset;
-    let mut rows = Vec::with_capacity(n);
-    rows.extend_from_slice(&old[..start]);
-    while rows.len() < n {
-        if rows.len() >= n - suffix {
-            let resume = old.len() - (n - rows.len());
-            // Both parsers must be between blocks. A changed fence, comment
-            // or table can absorb an arbitrary number of unchanged lines.
-            if old[resume].offset == 0 {
-                let repaired = start..rows.len();
-                rows.extend_from_slice(&old[resume..]);
-                return (rows, repaired);
-            }
+    let start = lookbehind - index.rows[lookbehind].offset;
+    let mut replacement = BlockIndex::default();
+    let mut end = start;
+    while end < n {
+        // Both parsers must be between blocks. A changed fence, comment
+        // or table can absorb an arbitrary number of unchanged lines.
+        if end >= n - suffix && index.rows[index.rows.len() - (n - end)].offset == 0 {
+            break;
         }
-        append_block(document, &mut rows);
+        replacement.append_block(document, end);
+        end = start + replacement.rows.len();
     }
-    (rows, start..n)
+
+    if start == 0 && end == n {
+        *index = replacement;
+        return start..end;
+    }
+    let old_end = index.rows.len() - (n - end);
+    let old = start..old_end;
+    index.rows.splice(old.clone(), replacement.rows);
+    replace_positions(&mut index.images, &old, end, replacement.images);
+    replace_positions(&mut index.headings, &old, end, replacement.headings);
+    replace_positions(&mut index.definitions, &old, end, replacement.definitions);
+    start..end
 }
 
-fn append_block(document: &Document, rows: &mut Vec<Row>) {
-    let start = rows.len();
-    let (block, count) = read_block(document, start);
-    for offset in 0..count {
-        let may_have_image = matches!(block, Block::Normal(_) | Block::Table { .. })
-            && document_line(document, start + offset).1.contains("![");
-        rows.push(Row {
-            block,
-            offset,
-            count,
-            may_have_image,
-        });
+/// Positions are absolute line numbers in source order. In-line edits keep
+/// the suffix at the same positions even when byte offsets have changed.
+fn replace_positions(
+    positions: &mut Vec<usize>,
+    old: &Range<usize>,
+    new_end: usize,
+    replacement: Vec<usize>,
+) {
+    let first = positions.partition_point(|&i| i < old.start);
+    let last = positions.partition_point(|&i| i < old.end);
+    if old.end != new_end {
+        for i in &mut positions[last..] {
+            *i = (*i - old.end) + new_end;
+        }
     }
+    positions.splice(first..last, replacement);
 }
 
 fn after_comment_open(source: &str) -> Option<&str> {
@@ -315,7 +363,10 @@ mod tests {
             .apply(hanji_core::Transaction::insert(pos, "#"))
             .unwrap();
         assert_eq!(unchanged_edges(&before, &after), (5_000, 5_000));
-        let (updated, repaired) = repair(&before, &index(&before), &after);
+        let mut updated = index(&before);
+        let storage = updated.rows.as_ptr();
+        let repaired = repair(&before, &mut updated, &after);
+        assert_eq!(updated.rows.as_ptr(), storage);
         assert_eq!(repaired, 4_999..5_001);
         assert_eq!(updated, index(&after));
     }
@@ -331,11 +382,15 @@ mod tests {
         doc.apply(hanji_core::Transaction::insert(doc.len() - 3, "| B |\n"))
             .unwrap();
         for previous in [&before, &table] {
-            assert_eq!(repair(previous, &index(previous), &doc).0, index(&doc));
+            let mut updated = index(previous);
+            repair(previous, &mut updated, &doc);
+            assert_eq!(updated, index(&doc));
         }
         let expanded = doc.snapshot();
         doc.undo().unwrap();
-        assert_eq!(repair(&expanded, &index(&expanded), &doc).0, index(&table));
+        let mut updated = index(&expanded);
+        repair(&expanded, &mut updated, &doc);
+        assert_eq!(updated, index(&table));
     }
 
     #[test]
@@ -358,7 +413,8 @@ mod tests {
             let a = Document::new(source);
             let b = Document::new(source.replacen(old, new, 1));
             for (before, after) in [(&a, &b), (&b, &a)] {
-                let (updated, _) = repair(before, &index(before), after);
+                let mut updated = index(before);
+                repair(before, &mut updated, after);
                 assert_eq!(updated, index(after), "{source:?} {old:?} {new:?}");
             }
         }
