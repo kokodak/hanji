@@ -7,16 +7,16 @@ use std::{
 pub(crate) struct MarkdownFile {
     pub(crate) path: PathBuf,
     pub(crate) label: String,
+    search_key: String,
 }
 
 pub(crate) fn markdown_files_in(root: &Path) -> io::Result<Vec<MarkdownFile>> {
     let mut files = Vec::new();
 
     collect_markdown_files(root, root, &mut files)?;
-    files.sort_by(|left, right| {
-        left.label
-            .to_lowercase()
-            .cmp(&right.label.to_lowercase())
+    files.sort_unstable_by(|left, right| {
+        left.search_key
+            .cmp(&right.search_key)
             .then_with(|| left.label.cmp(&right.label))
     });
 
@@ -35,18 +35,36 @@ fn collect_markdown_files(
     directory: &Path,
     files: &mut Vec<MarkdownFile>,
 ) -> io::Result<()> {
-    let mut entries = fs::read_dir(directory)?.collect::<Result<Vec<_>, _>>()?;
-    entries.sort_by_key(|entry| entry.file_name());
-
-    for entry in entries {
-        let file_type = entry.file_type()?;
-        let path = entry.path();
-
+    for entry in fs::read_dir(directory)? {
+        let Ok(entry) = entry else { continue };
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
         if file_type.is_dir() {
-            collect_markdown_files(root, &path, files)?;
-        } else if file_type.is_file() && is_markdown_file(&path) {
+            // Prune descendants only, so the user can still open a skipped folder directly.
+            if matches!(
+                entry.file_name().to_str(),
+                Some(
+                    ".git"
+                        | ".hg"
+                        | ".svn"
+                        | "target"
+                        | "node_modules"
+                        | ".venv"
+                        | ".build"
+                        | ".next"
+                )
+            ) {
+                continue;
+            }
+            // An inaccessible or removed child should not hide its siblings.
+            let _ = collect_markdown_files(root, &entry.path(), files);
+        } else if file_type.is_file() && is_markdown_file(Path::new(&entry.file_name())) {
+            let path = entry.path();
+            let label = relative_label(root, &path);
             files.push(MarkdownFile {
-                label: relative_label(root, &path),
+                search_key: label.to_lowercase(),
+                label,
                 path,
             });
         }
@@ -97,6 +115,28 @@ mod tests {
 
         assert_eq!(labels, vec!["c.MD", "nested/a.md"]);
         fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[test]
+    fn skips_build_and_dependency_subtrees_but_allows_explicit_roots() {
+        let root = unique_test_dir();
+        for name in [
+            "target",
+            ".git",
+            ".build",
+            "node_modules",
+            "notes",
+            ".notes",
+        ] {
+            let path = root.join(name);
+            fs::create_dir(&path).unwrap();
+            fs::write(path.join("readme.md"), "").unwrap();
+        }
+        fs::write(root.join("Notes.md"), "").unwrap();
+        let files = markdown_files_in(&root).unwrap();
+        assert_eq!(files.len(), 3);
+        assert_eq!(markdown_files_in(&root.join("target")).unwrap().len(), 1);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

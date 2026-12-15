@@ -15,8 +15,8 @@ fn editor_window_with_images<'a>(
 ) -> (Entity<Hanji>, &'a mut VisualTestContext) {
     cx.update(configure_app_actions);
     let session = DocumentSession::new(new_scratch_session().path(), source);
-    let (view, cx) = cx.add_window_view(|_, cx| {
-        let mut view = Hanji::new(session, cx);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut view = Hanji::new(session, window, cx);
         view.remote_images = images;
         view
     });
@@ -109,8 +109,8 @@ fn new_document_keeps_the_folder_and_save_resumes_the_requested_open(cx: &mut Te
     pick(&view, cx, &root.join("alpha.md"));
     cx.simulate_keystrokes("cmd-n");
     view.update(cx, |editor, _| {
-        assert_eq!(editor.file_browser_root.as_ref(), Some(&root));
-        assert_eq!(editor.file_browser_files.len(), 3);
+        assert_eq!(editor.files.root.as_ref(), Some(&root));
+        assert_eq!(editor.files.entries.len(), 3);
         assert!(editor.session.editor().is_empty());
     });
     cx.simulate_input("unsaved");
@@ -133,7 +133,7 @@ fn new_document_keeps_the_folder_and_save_resumes_the_requested_open(cx: &mut Te
             } else {
                 assert_eq!(editor.session.path(), target);
                 assert!(!editor.session.is_dirty());
-                assert_eq!(editor.file_browser_files.len(), 4);
+                assert_eq!(editor.files.entries.len(), 4);
                 assert_eq!(std::fs::read_to_string(&saved).unwrap(), "unsaved");
             }
         });
@@ -154,7 +154,7 @@ fn new_document_waits_for_a_successful_save_or_explicit_discard(cx: &mut TestApp
         cx.simulate_prompt_answer(answer);
         cx.run_until_parked();
         view.update(cx, |editor, _| {
-            assert_eq!(editor.file_browser_root.as_ref(), Some(&root));
+            assert_eq!(editor.files.root.as_ref(), Some(&root));
             if answer == "Discard" {
                 assert!(editor.session.editor().is_empty());
             } else {
@@ -165,6 +165,42 @@ fn new_document_waits_for_a_successful_save_or_explicit_discard(cx: &mut TestApp
         });
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "external");
     }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn reuses_the_folder_until_activation_and_ignores_superseded_scans(cx: &mut TestAppContext) {
+    let root = browser_folder("activation");
+    let previous = browser_folder("previous");
+    std::fs::write(previous.join("old.md"), "").unwrap();
+    let (view, cx) = editor_window(cx, "");
+    view.update_in(cx, |editor, window, cx| {
+        for folder in [&previous, &root] {
+            editor.open_local_document(folder.clone(), OpenSource::Picker, window, cx);
+        }
+        assert!(editor.files.entries.is_empty());
+    });
+    cx.run_until_parked();
+    std::fs::rename(root.join("other.md"), root.join("renamed.md")).unwrap();
+    std::fs::write(root.join("added.md"), "").unwrap();
+    view.update_in(cx, |editor, window, cx| {
+        editor.open_local_document(root.join("beta.md"), OpenSource::Sidebar, window, cx);
+    });
+    cx.run_until_parked();
+    view.update(cx, |editor, _| {
+        assert_eq!(editor.files.entries.len(), 3);
+        assert_eq!(editor.files.entries[2].path, root.join("other.md"));
+    });
+    cx.deactivate_window();
+    cx.update(|w, _| w.activate_window());
+    cx.run_until_parked();
+    view.update(cx, |editor, _| {
+        assert_eq!(editor.files.entries.len(), 4);
+        assert_eq!(editor.files.entries[0].label, "added.md");
+        assert_eq!(editor.files.entries[3].label, "renamed.md");
+        assert_eq!(editor.session.editor().source(), "beta.md");
+    });
+    std::fs::remove_dir_all(previous).unwrap();
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -249,9 +285,11 @@ fn welcome_open_accepts_a_folder_or_a_file_and_keeps_both_markers_visible(cx: &m
     view.update_in(cx, |editor, window, cx| {
         editor.open_local_document(root.clone(), OpenSource::Picker, window, cx);
         assert!(editor.welcome_visible && editor.file_browser_visible);
-        assert_eq!(editor.file_browser_files[0].path, path);
     });
     cx.run_until_parked();
+    view.update(cx, |editor, _| {
+        assert_eq!(editor.files.entries[0].path, path)
+    });
     assert!(cx.debug_bounds("Open (⌘ O)").is_some());
     assert!(cx.debug_bounds("Open").is_some());
 
@@ -267,7 +305,7 @@ fn welcome_open_accepts_a_folder_or_a_file_and_keeps_both_markers_visible(cx: &m
     cx.background_executor.advance_clock(duration);
     view.update(cx, |editor, _| {
         assert!(!editor.welcome_visible && editor.file_browser_visible);
-        assert_eq!(editor.file_browser_root.as_ref(), Some(&root));
+        assert_eq!(editor.files.root.as_ref(), Some(&root));
         assert_eq!(editor.session.path(), path);
         assert_eq!(editor.session.editor().source(), "# Notes");
         assert_eq!(editor.file_browser_width, FILE_BROWSER_WIDTH);
@@ -282,7 +320,10 @@ fn welcome_open_accepts_a_folder_or_a_file_and_keeps_both_markers_visible(cx: &m
     let left = cx.debug_bounds(">>").unwrap();
     let right = cx.debug_bounds("<<").unwrap();
     assert!(left.right() < right.left());
-    assert!(right.right() <= px(FILE_BROWSER_WIDTH));
+    assert!(
+        right.right() <= px(FILE_BROWSER_WIDTH),
+        "{left:?} {right:?}"
+    );
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -309,8 +350,8 @@ fn picker_shows_the_parent_folder_only_after_opening_the_file(cx: &mut TestAppCo
     assert!(!cx.has_pending_prompt());
     view.update(cx, |editor, _| {
         assert!(editor.file_browser_visible);
-        assert_eq!(editor.file_browser_root.as_ref(), Some(&root));
-        assert_eq!(editor.file_browser_files[0].label, "notes/draft.md");
+        assert_eq!(editor.files.root.as_ref(), Some(&root));
+        assert_eq!(editor.files.entries[0].label, "notes/draft.md");
         assert_eq!(editor.session.editor().source(), "My Note");
         assert!(editor.session.is_dirty());
     });
@@ -319,7 +360,7 @@ fn picker_shows_the_parent_folder_only_after_opening_the_file(cx: &mut TestAppCo
     cx.simulate_prompt_answer("Cancel");
     cx.run_until_parked();
     view.update(cx, |editor, _| {
-        assert_eq!(editor.file_browser_root.as_ref(), Some(&root));
+        assert_eq!(editor.files.root.as_ref(), Some(&root));
         assert!(editor.session.is_dirty());
     });
 
@@ -331,9 +372,9 @@ fn picker_shows_the_parent_folder_only_after_opening_the_file(cx: &mut TestAppCo
     cx.run_until_parked();
     view.update(cx, |editor, _| {
         assert!(editor.file_browser_visible);
-        assert_eq!(editor.file_browser_root.as_ref(), Some(&folder));
-        assert_eq!(editor.file_browser_files[0].label, "draft.md");
-        assert_eq!(editor.file_browser_files[1].label, "other.md");
+        assert_eq!(editor.files.root.as_ref(), Some(&folder));
+        assert_eq!(editor.files.entries[0].label, "draft.md");
+        assert_eq!(editor.files.entries[1].label, "other.md");
         assert_eq!(editor.session.editor().source(), "Saved text");
     });
 
@@ -342,7 +383,7 @@ fn picker_shows_the_parent_folder_only_after_opening_the_file(cx: &mut TestAppCo
     choose(&path, cx);
     assert!(!cx.has_pending_prompt());
     view.update(cx, |editor, _| {
-        assert_eq!(editor.file_browser_root.as_ref(), Some(&folder));
+        assert_eq!(editor.files.root.as_ref(), Some(&folder));
         assert_eq!(editor.session.editor().source(), "New Saved text");
         assert!(editor.session.is_dirty());
     });

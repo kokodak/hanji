@@ -13,7 +13,7 @@ pub(crate) fn open_initial_session() -> io::Result<DocumentSession> {
         return Ok(new_scratch_session());
     };
 
-    open_initial_path(path)
+    open_initial_path(std::path::absolute(path)?)
 }
 
 fn open_initial_path(path: PathBuf) -> io::Result<DocumentSession> {

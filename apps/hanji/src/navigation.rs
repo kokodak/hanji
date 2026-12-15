@@ -126,12 +126,41 @@ pub(super) fn welcome_link(
         .child(label)
 }
 
+struct PathTooltip(SharedString);
+
+impl Render for PathTooltip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .max_w(px(480.))
+            .py_1()
+            .px_2()
+            .font_family("Menlo")
+            .text_size(px(12.))
+            .line_height(px(18.))
+            .bg(rgb(0x203329))
+            .text_color(rgb(0xffffff))
+            .child(self.0.clone())
+    }
+}
+
+pub(super) fn path_tooltip(path: PathBuf) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView {
+    move |_, cx| {
+        cx.new(|_| PathTooltip(path.display().to_string().into()))
+            .into()
+    }
+}
+
 pub(super) fn file_link(file: &MarkdownFile, active: bool) -> gpui::Stateful<gpui::Div> {
     let row = div()
         .id(SharedString::from(format!(
             "file-browser-file:{}",
             file.label
         )))
+        .tooltip(path_tooltip(file.path.clone()))
+        .debug_selector(|| format!("file:{}", file.label))
+        .w_full()
+        .min_w(px(0.))
+        .h(px(25.))
         .flex_shrink_0()
         .line_height(px(25.))
         .cursor_pointer()

@@ -3,6 +3,7 @@ mod editing;
 mod external;
 mod field;
 mod file_browser;
+mod files;
 mod finder;
 mod images;
 #[cfg(test)]
@@ -294,7 +295,7 @@ fn open_editor_window(session: DocumentSession, cx: &mut App) -> Result<(), Stri
     let window = cx
         .open_window(options, move |window, cx| {
             cx.new(|cx| {
-                let mut editor = Hanji::new(session, cx);
+                let mut editor = Hanji::new(session, window, cx);
                 editor.update_window_title(window);
                 editor.start_caret_blink(window, cx);
                 editor.start_persistence(window, cx);
@@ -499,14 +500,11 @@ struct Hanji {
     last_task_markers: Vec<TaskMarkerHitbox>,
     last_link_hitboxes: Vec<LinkHitbox>,
     editor_scroll: ScrollHandle,
-    file_browser_scroll: ScrollHandle,
+    files: files::Files,
     file_browser_visible: bool,
     file_browser_width: f32,
     files_toggle_progress: f32,
     file_browser_animation_generation: u64,
-    file_browser_root: Option<PathBuf>,
-    file_browser_files: Vec<MarkdownFile>,
-    file_browser_status: Option<String>,
     hovered_link_url: Option<String>,
     welcome_visible: bool,
     preferred_column: Option<usize>,
@@ -525,11 +523,18 @@ struct Hanji {
 }
 
 impl Hanji {
-    fn new(session: DocumentSession, cx: &mut Context<Self>) -> Self {
-        let file_browser_root = file_browser_root_for_document(session.path());
+    fn new(session: DocumentSession, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut files = files::Files::default();
+        files.set_root(file_browser_root_for_document(session.path()));
+        cx.observe_window_activation(window, |editor, window, cx| {
+            if window.is_window_active() {
+                editor.refresh_files(cx);
+            }
+        })
+        .detach();
         let welcome_visible =
             is_scratch_document_path(session.path()) && session.editor().source().is_empty();
-        let mut editor = Self {
+        Self {
             focus_handle: cx.focus_handle(),
             last_edited_at: document_modified_time(session.path()),
             session,
@@ -546,14 +551,11 @@ impl Hanji {
             last_task_markers: Vec::new(),
             last_link_hitboxes: Vec::new(),
             editor_scroll: ScrollHandle::new(),
-            file_browser_scroll: ScrollHandle::new(),
+            files,
             file_browser_visible: false,
             file_browser_width: 0.0,
             files_toggle_progress: 0.0,
             file_browser_animation_generation: 0,
-            file_browser_root,
-            file_browser_files: Vec::new(),
-            file_browser_status: None,
             hovered_link_url: None,
             welcome_visible,
             preferred_column: None,
@@ -568,9 +570,7 @@ impl Hanji {
             caret_opacity: 1.0,
             caret_last_activity_at: Instant::now(),
             caret_blink_started: false,
-        };
-        editor.refresh_file_browser_files();
-        editor
+        }
     }
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
@@ -861,9 +861,11 @@ impl Hanji {
         if self.file_browser_width != self.target_file_browser_width() {
             return;
         }
-        self.file_browser_visible = !self.file_browser_visible;
-        if self.file_browser_visible && self.file_browser_files.is_empty() {
-            self.refresh_file_browser_files();
+        if self.file_browser_visible {
+            self.file_browser_visible = false;
+        } else {
+            self.show_file_browser(window, cx);
+            return;
         }
         self.animate_file_browser_width(window, cx);
         cx.notify();
@@ -1036,8 +1038,12 @@ impl Hanji {
             return;
         }
 
+        let creating_file = !self.session.on_disk();
         match self.session.save() {
             Ok(()) => {
+                if creating_file {
+                    self.refresh_files(cx);
+                }
                 self.persistence.reset_watch();
                 self.status_message = Some("Saved.".to_string());
                 self.clear_recovery();
@@ -1113,6 +1119,7 @@ impl Hanji {
                             editor.clear_recovery();
                             editor.last_edited_at = SystemTime::now();
                             editor.update_file_browser_root_for_session();
+                            editor.refresh_files(cx);
                             editor.update_window_title(window);
                             if let Some(action) = action {
                                 editor.finish_action(action, window, cx);
@@ -1169,18 +1176,19 @@ impl Hanji {
         cx: &mut Context<Self>,
     ) {
         if matches!(source, OpenSource::Picker) && path.is_dir() {
-            self.file_browser_root = Some(path);
+            self.files.set_root(Some(path));
             self.status_message = None;
-            self.refresh_file_browser_files();
+            self.refresh_files(cx);
             self.show_file_browser(window, cx);
             return;
         }
         if self.session.on_disk() && path == self.session.path() {
             if matches!(source, OpenSource::Picker) {
-                self.file_browser_root = file_browser_root_for_document(&path);
-                self.refresh_file_browser_files();
+                self.files.set_root(file_browser_root_for_document(&path));
                 self.show_file_browser(window, cx);
             }
+            self.files.reveal(self.session.path());
+            cx.notify();
             return;
         }
         if let Err(message) = validate_open_document_path(&path) {
@@ -1202,7 +1210,8 @@ impl Hanji {
         match DocumentSession::open(path) {
             Ok(session) => {
                 if matches!(source, OpenSource::Picker) {
-                    self.file_browser_root = file_browser_root_for_document(session.path());
+                    self.files
+                        .set_root(file_browser_root_for_document(session.path()));
                 }
                 self.replace_session(session, window, cx);
                 match source {
@@ -1218,40 +1227,8 @@ impl Hanji {
         }
     }
 
-    fn show_file_browser(&mut self, window: &Window, cx: &mut Context<Self>) {
-        self.file_browser_visible = true;
-        self.file_browser_scroll.set_offset(point(px(0.0), px(0.0)));
-        if let Some(index) = self
-            .file_browser_files
-            .iter()
-            .position(|file| file.path == self.session.path())
-        {
-            self.file_browser_scroll.scroll_to_item(index);
-        }
-        self.animate_file_browser_width(window, cx);
-        cx.notify();
-    }
-
-    fn update_file_browser_root_for_session(&mut self) {
-        let path = self.session.path();
-        if is_scratch_document_path(path) {
-            return;
-        }
-        let preserves_root = self
-            .file_browser_root
-            .as_ref()
-            .is_some_and(|root| path.starts_with(root));
-
-        if !preserves_root {
-            self.file_browser_root = file_browser_root_for_document(path);
-            self.file_browser_scroll.set_offset(point(px(0.0), px(0.0)));
-        }
-
-        self.refresh_file_browser_files();
-    }
-
     fn save_dialog_initial_directory(&self) -> PathBuf {
-        if let Some(root) = &self.file_browser_root {
+        if let Some(root) = &self.files.root {
             return root.clone();
         }
 
@@ -1263,30 +1240,6 @@ impl Hanji {
         }
 
         env::current_dir().unwrap_or_else(|_| env::temp_dir())
-    }
-
-    fn refresh_file_browser_files(&mut self) {
-        let Some(root) = self.file_browser_root.as_deref() else {
-            self.file_browser_files.clear();
-            self.file_browser_status = Some("Choose a Markdown file or folder.".to_string());
-            return;
-        };
-
-        match markdown_files_in(root) {
-            Ok(files) if files.is_empty() => {
-                self.file_browser_files = files;
-                self.file_browser_status = Some("No Markdown files found.".to_string());
-            }
-            Ok(files) => {
-                self.file_browser_files = files;
-                self.file_browser_status = None;
-            }
-            Err(error) => {
-                self.file_browser_files.clear();
-                self.file_browser_status = Some(format!("Could not read folder: {error}"));
-                self.status_message = Some(format!("Could not read folder: {error}"));
-            }
-        }
     }
 
     fn on_mouse_down(
@@ -1824,6 +1777,8 @@ impl Hanji {
         self.editor_scroll.set_offset(point(px(0.0), px(0.0)));
         self.hovered_link_url = None;
         self.update_file_browser_root_for_session();
+        self.ensure_files(cx);
+        self.files.reveal(self.session.path());
         self.clear_preferred_vertical_target();
         self.clear_selection_tracking();
         self.reset_caret_blink();
@@ -2336,64 +2291,6 @@ impl Hanji {
             .h_full()
             .overflow_hidden()
             .child(panel)
-    }
-
-    fn render_file_browser(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut files = div()
-            .id("file-browser-files")
-            .flex()
-            .flex_1()
-            .flex_col()
-            .min_h(px(0.))
-            .overflow_y_scroll()
-            .scrollbar_width(px(6.))
-            .track_scroll(&self.file_browser_scroll);
-
-        if let Some(status) = &self.file_browser_status {
-            files = files.child(div().text_color(rgb(0x6b7280)).child(status.clone()));
-        } else {
-            for file in &self.file_browser_files {
-                let path = file.path.clone();
-                files = files.child(
-                    navigation::file_link(file, path == self.session.path()).on_click(cx.listener(
-                        move |editor, _, window, cx| {
-                            editor.open_local_document(
-                                path.clone(),
-                                OpenSource::Sidebar,
-                                window,
-                                cx,
-                            );
-                        },
-                    )),
-                );
-            }
-        }
-
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h(px(0.))
-            .child(
-                div()
-                    .flex()
-                    .mb(px(14.))
-                    .child(navigation::link("Open", OpenDocument)),
-            )
-            .when_some(self.file_browser_root.as_deref(), |panel, root| {
-                let name = folder_label(root);
-                panel.child(
-                    div()
-                        .font_weight(FontWeight::BOLD)
-                        .text_size(px(14.))
-                        .mb(px(6.))
-                        .whitespace_nowrap()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .child(format!("{}/", name.trim_end_matches('/'))),
-                )
-            })
-            .child(files)
     }
 }
 
