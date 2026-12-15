@@ -60,7 +60,9 @@ The current core supports a collection of ranges with one primary range. The UI 
 
 ### History
 
-Undo and redo belong to the document state. The first implementation stores whole text snapshots so behavior stays simple and trustworthy before compact history storage is needed.
+Each undo entry stores the selection before and after a logical edit and one replacement that reverses it. The replacement covers the first through the last changed byte, including any unchanged text between disjoint edits. Continuing a group extends that range and preserves the original bytes. Undo and redo swap the stored bytes with the current range and update the line index.
+
+Restoring a validated edit can split a grapheme that the edit created, such as a combining mark added to a letter. The document replays those exact byte boundaries internally. User edits and selections still require grapheme boundaries.
 
 ### Command
 

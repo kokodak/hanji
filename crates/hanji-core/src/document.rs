@@ -1,4 +1,4 @@
-use crate::{EditError, Selection, TextBuffer, TextPosition, TextRange, Transaction};
+use crate::{EditError, Selection, TextBuffer, TextEdit, TextPosition, TextRange, Transaction};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,7 +123,6 @@ impl Document {
         join: bool,
     ) -> Result<bool, EditError> {
         let (edits, selection_after) = transaction.into_parts();
-        let before_selection = self.selection.clone();
         let mut after_text = self.buffer.clone();
 
         Arc::make_mut(&mut after_text).apply_edits(&edits)?;
@@ -132,36 +131,34 @@ impl Document {
         selection_after.validate_for_buffer(&after_text)?;
 
         let before_text = std::mem::replace(&mut self.buffer, after_text);
-        self.selection = selection_after;
+        let before_selection = std::mem::replace(&mut self.selection, selection_after);
         if join
             && self.redo_stack.is_empty()
             && let Some(entry) = self.undo_stack.last_mut()
         {
-            entry.after_text = self.buffer.clone();
+            entry.record(&edits, before_text.as_str(), self.buffer.len());
             entry.after_selection = self.selection.clone();
-            if entry.before_text == entry.after_text
-                && entry.before_selection == entry.after_selection
-            {
+            if entry.is_canceled(self.buffer.as_str()) {
                 self.undo_stack.pop();
                 return Ok(false);
             }
             return Ok(true);
         }
-        self.undo_stack.push(HistoryEntry {
-            before_text,
+        let mut entry = HistoryEntry {
+            inverse: TextEdit::insert(0, ""),
             before_selection,
-            after_text: self.buffer.clone(),
             after_selection: self.selection.clone(),
-        });
+        };
+        entry.record(&edits, before_text.as_str(), self.buffer.len());
+        self.undo_stack.push(entry);
         self.redo_stack.clear();
-
         Ok(true)
     }
 
     pub fn undo(&mut self) -> Option<DocumentChange> {
-        let entry = self.undo_stack.pop()?;
+        let mut entry = self.undo_stack.pop()?;
 
-        self.buffer = entry.before_text.clone();
+        entry.reverse(Arc::make_mut(&mut self.buffer));
         self.selection = entry.before_selection.clone();
         self.redo_stack.push(entry);
 
@@ -169,9 +166,9 @@ impl Document {
     }
 
     pub fn redo(&mut self) -> Option<DocumentChange> {
-        let entry = self.redo_stack.pop()?;
+        let mut entry = self.redo_stack.pop()?;
 
-        self.buffer = entry.after_text.clone();
+        entry.reverse(Arc::make_mut(&mut self.buffer));
         self.selection = entry.after_selection.clone();
         self.undo_stack.push(entry);
 
@@ -196,10 +193,52 @@ pub enum DocumentChange {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct HistoryEntry {
-    before_text: Arc<TextBuffer>,
+    inverse: TextEdit,
     before_selection: Selection,
-    after_text: Arc<TextBuffer>,
     after_selection: Selection,
+}
+
+impl HistoryEntry {
+    fn record(&mut self, edits: &[TextEdit], before: &str, after_len: usize) {
+        let Some(changed) = edits
+            .iter()
+            .map(|edit| edit.range)
+            .reduce(|a, b| TextRange::new(a.start.min(b.start), a.end.max(b.end)))
+        else {
+            return;
+        };
+        // The previous inverse already holds the original bytes inside its range.
+        // Only the edges newly covered by this transaction need to be saved.
+        let edit = &mut self.inverse;
+        if edit.range.is_empty() && edit.text.is_empty() {
+            edit.range = TextRange::caret(changed.start);
+        }
+        if changed.start < edit.range.start {
+            edit.text
+                .insert_str(0, &before[changed.start..edit.range.start]);
+            edit.range.start = changed.start;
+        }
+        if changed.end > edit.range.end {
+            edit.text.push_str(&before[edit.range.end..changed.end]);
+            edit.range.end = changed.end;
+        }
+        let unchanged_suffix = before.len() - edit.range.end;
+        edit.range.end = after_len - unchanged_suffix;
+    }
+
+    fn is_canceled(&self, current: &str) -> bool {
+        let edit = &self.inverse;
+        self.before_selection == self.after_selection
+            && current[edit.range.start..edit.range.end] == edit.text
+    }
+
+    fn reverse(&mut self, buffer: &mut TextBuffer) {
+        let edit = &mut self.inverse;
+        let replaced = buffer.as_str()[edit.range.start..edit.range.end].to_owned();
+        buffer.replace_validated(edit);
+        edit.range.end = edit.range.start + edit.text.len();
+        edit.text = replaced;
+    }
 }
 
 #[cfg(test)]
@@ -260,6 +299,90 @@ mod tests {
         assert_eq!(document.redo(), Some(DocumentChange::Redone));
         assert_eq!(document.text(), "Hanji notes");
         assert_eq!(document.selection().primary(), TextRange::caret(11));
+    }
+
+    #[test]
+    fn undoing_an_insertion_can_split_a_new_grapheme() {
+        for (original, inserted, expected) in [("e", "\u{301}", "e\u{301}"), ("a\n", "\r", "a\r\n")]
+        {
+            let mut document = Document::new(original);
+            document
+                .apply(
+                    Transaction::insert(1, inserted)
+                        .with_selection_after(Selection::caret(expected.len())),
+                )
+                .unwrap();
+            assert_eq!(document.text(), expected);
+            assert_eq!(
+                document.validate_range(TextRange::new(1, 1 + inserted.len())),
+                Err(EditError::InvalidBoundary)
+            );
+            document.undo().unwrap();
+            assert_eq!(document.text(), original);
+            document.redo().unwrap();
+            assert_eq!(document.text(), expected);
+        }
+    }
+
+    #[test]
+    fn grouped_edits_restore_disjoint_changes_and_line_starts() {
+        let mut document = Document::new("abc\ndef\nghi");
+        document.set_selection(Selection::caret(4)).unwrap();
+        let before = document.snapshot();
+        document
+            .apply(Transaction::replace(TextRange::new(4, 7), "x"))
+            .unwrap();
+        document
+            .apply_grouped(
+                Transaction::new(
+                    vec![
+                        TextEdit::replace(TextRange::new(5, 8), "!\r\n"),
+                        TextEdit::replace(TextRange::new(1, 4), "Z"),
+                    ],
+                    Some(Selection::caret(3)),
+                ),
+                true,
+            )
+            .unwrap();
+        let after = document.snapshot();
+        assert_eq!(after.text(), "aZx!\r\ni");
+        assert_eq!(document.undo_stack[0].inverse.text, "bc\ndef\ngh");
+        for _ in 0..2 {
+            document.undo().unwrap();
+            assert_eq!(document.snapshot(), before);
+            assert!(!document.can_undo());
+            document.redo().unwrap();
+            assert_eq!(document.snapshot(), after);
+        }
+        assert_eq!(before.text(), "abc\ndef\nghi");
+    }
+
+    #[test]
+    fn typing_history_only_keeps_the_bytes_needed_to_reverse_an_edit() {
+        let mut document = Document::new("x".repeat(1024 * 1024));
+        let offset = document.len() / 2;
+        for i in 0..50 {
+            document
+                .apply(Transaction::insert(offset + i, "a"))
+                .unwrap();
+        }
+        assert_eq!(Arc::strong_count(&document.buffer), 1);
+        assert!(
+            document
+                .undo_stack
+                .iter()
+                .all(|entry| entry.inverse.text.is_empty())
+        );
+        for _ in 0..50 {
+            document.undo().unwrap();
+        }
+        assert!(
+            document
+                .redo_stack
+                .iter()
+                .all(|entry| entry.inverse.text == "a")
+        );
+        assert_eq!(document.text(), "x".repeat(1024 * 1024));
     }
 
     #[test]

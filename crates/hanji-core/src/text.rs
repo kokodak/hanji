@@ -124,9 +124,7 @@ impl TextBuffer {
         validate_edits(&self.text, edits)?;
 
         if let [edit] = edits {
-            self.line_index.replace(edit);
-            self.text
-                .replace_range(edit.range.start..edit.range.end, &edit.text);
+            self.replace_validated(edit);
             return Ok(());
         }
         let mut edits = edits.to_vec();
@@ -140,6 +138,14 @@ impl TextBuffer {
         self.rebuild_line_index();
 
         Ok(())
+    }
+
+    // History can restore bytes inside a grapheme formed by a validated edit.
+    // Such a boundary is valid UTF-8 but cannot be selected by the user.
+    pub(crate) fn replace_validated(&mut self, edit: &TextEdit) {
+        self.line_index.replace(edit);
+        self.text
+            .replace_range(edit.range.start..edit.range.end, &edit.text);
     }
 
     pub fn validate_range(&self, range: TextRange) -> Result<(), EditError> {

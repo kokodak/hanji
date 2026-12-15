@@ -2,7 +2,7 @@
 
 Status: Proposed
 
-Progress: Viewport rendering, incremental block repair, on-demand inline projection, shared history snapshots, single-edit line indexing, and local benchmarks have landed. The remaining work focuses on invalidation, memory use, and long paragraphs.
+Progress: Viewport rendering, incremental block repair, on-demand inline projection, reversible history entries, single-edit line indexing, and local benchmarks have landed. The remaining work focuses on invalidation, memory use, and long paragraphs.
 
 Hanji should stay responsive when editing long local Markdown files. Large document work should protect the source-backed WYSIWYG model while avoiding full-document work during ordinary interaction.
 
@@ -13,7 +13,7 @@ The currently implemented pipeline and cache boundary are documented in [Project
 ## Remaining Risks
 
 - Comparing source snapshots and rebuilding row metadata still take time proportional to the document length. Long unclosed fences and comments can force parsing through the end of the document.
-- An edit still copies the current buffer for a new undo state. Grouped history limits retained snapshots, but long editing sessions can consume substantial memory.
+- An edit still copies the current buffer to validate the result before publishing it. A history entry spanning distant edits can retain a large unchanged region.
 - Prefix sums may need updates for every following row when a measured height changes.
 - A single long source line has to be shaped as a unit.
 - Image discovery and some structural operations can still visit the entire document.
@@ -114,16 +114,9 @@ This matters after viewport rendering because `last_lines` will no longer repres
 
 ### 7. Reduce Edit-Time Full Copies
 
-The current undo strategy stores full text buffers before and after each transaction. That is simple and correct, but expensive for large documents.
+[Undo and redo](../design/editor-core.md#history) now store one reversible source range per group. A single insertion retains no text in undo history. The redo entry saves the inserted bytes when undo removes them.
 
-A better history entry should store:
-
-- The source edit ranges.
-- Inserted text.
-- Removed text.
-- Selection before and after.
-
-Undo and redo can replay inverse transactions instead of restoring full text snapshots. This should be done carefully because correctness matters more than raw speed in history code.
+Measure the temporary buffer copy during editing and replay with a live projection snapshot. Consider separate ranges for sparse transactions if profiling shows substantial retained text.
 
 ### 8. Make Line Index Updates Incremental
 
