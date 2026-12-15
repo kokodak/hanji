@@ -205,6 +205,66 @@ fn reuses_the_folder_until_activation_and_ignores_superseded_scans(cx: &mut Test
 }
 
 #[gpui::test]
+fn nested_folders_toggle_independently_and_reveal_the_selected_path(cx: &mut TestAppContext) {
+    let root = browser_folder("nested-tree");
+    let guide = root.join("guide");
+    let parts = guide.join("parts");
+    std::fs::create_dir_all(&parts).unwrap();
+    std::fs::write(guide.join("index.md"), "Guide").unwrap();
+    std::fs::write(parts.join("summary.md"), "Summary").unwrap();
+    let (view, cx) = editor_window(cx, "draft");
+    cx.simulate_input("my ");
+    pick(&view, cx, &root);
+    cx.background_executor
+        .advance_clock(Duration::from_millis(FILE_BROWSER_ANIMATION_DURATION_MS));
+    let click = |id, cx: &mut VisualTestContext| {
+        let bounds = cx.debug_bounds(id).unwrap();
+        cx.simulate_click(bounds.center(), Default::default());
+        cx.run_until_parked();
+        bounds.left()
+    };
+    let left = click("+ guide/", cx);
+    assert!(click("+ parts/", cx) >= left);
+    view.update(cx, |editor, _| {
+        assert!(editor.files.tree.is_open(&guide));
+        assert!(editor.files.tree.is_open(&parts));
+        assert_eq!(editor.files.tree.rows.len(), 7);
+        assert_eq!(editor.session.editor().source(), "my draft");
+    });
+    click("- guide/", cx);
+    assert!(!cx.has_pending_prompt());
+    view.update(cx, |editor, _| {
+        assert!(!editor.files.tree.is_open(&guide));
+        assert_eq!(editor.files.tree.rows.len(), 4);
+    });
+    click("+ guide/", cx);
+    click("- parts/", cx);
+    click("- guide/", cx);
+    view.update_in(cx, |editor, window, cx| {
+        editor.open_local_document(parts.join("summary.md"), OpenSource::Sidebar, window, cx);
+    });
+    cx.simulate_prompt_answer("Discard");
+    cx.run_until_parked();
+    view.update(cx, |editor, _| {
+        assert_eq!(editor.session.path(), parts.join("summary.md"));
+        assert_eq!(editor.files.root.as_ref(), Some(&root));
+        assert!(editor.files.tree.is_open(&guide));
+        assert!(editor.files.tree.is_open(&parts));
+    });
+    assert!(cx.debug_bounds(">>").unwrap().left() > left + px(20.));
+    std::fs::write(parts.join("added.md"), "Added").unwrap();
+    cx.deactivate_window();
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    click("file:guide/parts/added.md", cx);
+    view.update(cx, |editor, _| {
+        assert_eq!(editor.session.editor().source(), "Added");
+        assert_eq!(editor.files.tree.rows.len(), 8);
+    });
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
 fn files_toggle_wraps_as_one_line_and_ignores_input_until_it_settles(cx: &mut TestAppContext) {
     let (view, cx) = editor_window(cx, "# Title\n\nSome text");
     let link = cx.debug_bounds("files-toggle").unwrap();

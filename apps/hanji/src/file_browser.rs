@@ -1,4 +1,5 @@
 use std::{
+    collections::{HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
 };
@@ -8,6 +9,115 @@ pub(crate) struct MarkdownFile {
     pub(crate) path: PathBuf,
     pub(crate) label: String,
     search_key: String,
+}
+
+#[derive(Default)]
+struct Folder {
+    children: Vec<PathBuf>,
+    files: Vec<usize>,
+}
+
+pub(crate) enum Entry {
+    Folder(PathBuf),
+    File(usize),
+}
+
+/// Keep the search index flat. The tree references the same files by index.
+#[derive(Default)]
+pub(crate) struct FileTree {
+    folders: HashMap<PathBuf, Folder>,
+    expanded: HashSet<PathBuf>,
+    pub rows: Vec<(usize, Entry)>,
+}
+
+impl FileTree {
+    pub fn new(root: &Path, entries: &[MarkdownFile]) -> Self {
+        let mut tree = Self::default();
+        tree.folders.insert(root.to_owned(), Folder::default());
+        for (i, entry) in entries.iter().enumerate() {
+            let Some(parent) = entry.path.parent() else {
+                continue;
+            };
+            tree.include_folder(parent);
+            tree.folders.get_mut(parent).unwrap().files.push(i);
+        }
+        for folder in tree.folders.values_mut() {
+            folder
+                .children
+                .sort_by_cached_key(|path| folder_label(path).to_lowercase());
+        }
+        tree.rebuild(root);
+        tree
+    }
+
+    fn include_folder(&mut self, path: &Path) {
+        if self.folders.contains_key(path) {
+            return;
+        }
+        if let Some(parent) = path.parent() {
+            self.include_folder(parent);
+            self.folders
+                .get_mut(parent)
+                .unwrap()
+                .children
+                .push(path.to_owned());
+        }
+        self.folders.insert(path.to_owned(), Folder::default());
+    }
+
+    pub fn retain_expansion(&mut self, root: &Path, old: &mut Self) {
+        self.expanded = std::mem::take(&mut old.expanded);
+        self.expanded.retain(|path| self.folders.contains_key(path));
+        if !self.expanded.is_empty() {
+            self.rebuild(root);
+        }
+    }
+
+    pub fn is_open(&self, path: &Path) -> bool {
+        self.expanded.contains(path)
+    }
+
+    pub fn toggle(&mut self, root: &Path, path: PathBuf) {
+        if !self.expanded.remove(&path) {
+            self.expanded.insert(path);
+        }
+        self.rebuild(root);
+    }
+
+    pub fn reveal(&mut self, root: &Path, path: &Path, index: usize) -> Option<usize> {
+        let mut changed = false;
+        for parent in path.ancestors().skip(1).take_while(|p| *p != root) {
+            if !self.is_open(parent) {
+                self.expanded.insert(parent.to_owned());
+                changed = true;
+            }
+        }
+        if changed {
+            self.rebuild(root);
+        }
+        self.rows
+            .iter()
+            .position(|(_, entry)| matches!(entry, Entry::File(i) if *i == index))
+    }
+
+    fn rebuild(&mut self, root: &Path) {
+        fn append(tree: &FileTree, path: &Path, depth: usize, rows: &mut Vec<(usize, Entry)>) {
+            let Some(folder) = tree.folders.get(path) else {
+                return;
+            };
+            for child in &folder.children {
+                rows.push((depth, Entry::Folder(child.clone())));
+                if tree.expanded.contains(child) {
+                    append(tree, child, depth + 1, rows);
+                }
+            }
+            rows.extend(folder.files.iter().map(|i| (depth, Entry::File(*i))));
+        }
+        let mut rows = std::mem::take(&mut self.rows);
+        rows.clear();
+        append(self, root, 0, &mut rows);
+        self.rows = rows;
+    }
 }
 
 pub(crate) fn markdown_files_in(root: &Path) -> io::Result<Vec<MarkdownFile>> {

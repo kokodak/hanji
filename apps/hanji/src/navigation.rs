@@ -150,7 +150,37 @@ pub(super) fn path_tooltip(path: PathBuf) -> impl Fn(&mut Window, &mut App) -> g
     }
 }
 
-pub(super) fn file_link(file: &MarkdownFile, active: bool) -> gpui::Stateful<gpui::Div> {
+fn tree_indent(depth: usize) -> Pixels {
+    px(14. * depth.min(6) as f32)
+}
+
+pub(super) fn folder_link(path: &Path, open: bool, depth: usize) -> gpui::Stateful<gpui::Div> {
+    let name = folder_label(path);
+    let sign = if open { "-" } else { "+" };
+    div()
+        .id(SharedString::from(format!("folder:{}", path.display())))
+        .debug_selector(|| format!("{sign} {name}/"))
+        .tooltip(path_tooltip(path.to_owned()))
+        .w_full()
+        .min_w(px(0.))
+        .h(px(25.))
+        .line_height(px(25.))
+        .pl(tree_indent(depth))
+        .whitespace_nowrap()
+        .overflow_hidden()
+        .text_ellipsis()
+        .cursor_pointer()
+        .text_color(rgb(MARKDOWN_MARKER_COLOR))
+        .hover(|style| style.text_color(rgb(0x145522)).underline())
+        .child(format!("{sign} {name}/"))
+}
+
+pub(super) fn file_link(
+    file: &MarkdownFile,
+    label: String,
+    active: bool,
+    depth: usize,
+) -> gpui::Stateful<gpui::Div> {
     let row = div()
         .id(SharedString::from(format!(
             "file-browser-file:{}",
@@ -158,6 +188,7 @@ pub(super) fn file_link(file: &MarkdownFile, active: bool) -> gpui::Stateful<gpu
         )))
         .tooltip(path_tooltip(file.path.clone()))
         .debug_selector(|| format!("file:{}", file.label))
+        .pl(tree_indent(depth))
         .w_full()
         .min_w(px(0.))
         .h(px(25.))
@@ -174,7 +205,7 @@ pub(super) fn file_link(file: &MarkdownFile, active: bool) -> gpui::Stateful<gpu
         .underline()
         .text_decoration_1()
         .text_decoration_color(rgb(LINK_TEXT_COLOR))
-        .child(file.label.clone());
+        .child(label);
     if !active {
         return row.child(name);
     }

@@ -1,10 +1,12 @@
 use super::*;
+use file_browser::{Entry, FileTree};
 use gpui::{ScrollStrategy, Task, UniformListScrollHandle, uniform_list};
 
 #[derive(Default)]
 pub(super) struct Files {
     pub root: Option<PathBuf>,
     pub entries: Vec<MarkdownFile>,
+    pub tree: FileTree,
     scroll: UniformListScrollHandle,
     stale: bool,
     scan: Option<Task<()>>,
@@ -24,7 +26,10 @@ impl Files {
     }
 
     pub fn reveal(&mut self, path: &Path) {
-        if let Some(row) = self.entries.iter().position(|entry| entry.path == path) {
+        if let Some(root) = self.root.as_deref()
+            && let Some(index) = self.entries.iter().position(|entry| entry.path == path)
+            && let Some(row) = self.tree.reveal(root, path, index)
+        {
             self.scroll.scroll_to_item(row, ScrollStrategy::Center);
         }
     }
@@ -61,19 +66,24 @@ impl Hanji {
         };
         self.files.stale = false;
         self.files.error = None;
-        let scan = cx
-            .background_executor()
-            .spawn(async move { markdown_files_in(&root) });
+        let scan = cx.background_executor().spawn(async move {
+            markdown_files_in(&root).map(|entries| {
+                let tree = FileTree::new(&root, &entries);
+                (root, entries, tree)
+            })
+        });
         self.files.scan = Some(cx.spawn(async move |editor, cx| {
             let result = scan.await;
             let _ = editor.update(cx, |editor, cx| {
                 let files = &mut editor.files;
                 files.scan = None;
                 match result {
-                    Ok(entries) => {
+                    Ok((root, entries, mut tree)) => {
                         if entries != files.entries {
                             let current = editor.session.path();
                             let reveal = !files.entries.iter().any(|entry| entry.path == current);
+                            tree.retain_expansion(&root, &mut files.tree);
+                            files.tree = tree;
                             files.entries = entries;
                             if reveal {
                                 files.reveal(current);
@@ -84,6 +94,7 @@ impl Hanji {
                     }
                     Err(error) => {
                         files.entries.clear();
+                        files.tree = FileTree::default();
                         files.error = Some(format!("Could not read folder: {error}"));
                         files.stale = true;
                     }
@@ -122,17 +133,41 @@ impl Hanji {
     }
 
     fn render_file_row(&self, row: usize, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        let file = &self.files.entries[row];
+        let (index, depth) = {
+            let (depth, entry) = &self.files.tree.rows[row];
+            match entry {
+                Entry::Folder(path) => {
+                    let open = self.files.tree.is_open(path);
+                    let folder = path.clone();
+                    return navigation::folder_link(path, open, *depth).on_click(cx.listener(
+                        move |editor, _, _, cx| {
+                            if let Some(root) = editor.files.root.as_deref() {
+                                editor.files.tree.toggle(root, folder.clone());
+                                cx.notify();
+                            }
+                        },
+                    ));
+                }
+                Entry::File(index) => (*index, *depth),
+            }
+        };
+        let file = &self.files.entries[index];
         let path = file.path.clone();
-        navigation::file_link(file, path == self.session.path()).on_click(cx.listener(
-            move |editor, _, window, cx| {
+        let label = file
+            .label
+            .rsplit('/')
+            .next()
+            .unwrap_or(&file.label)
+            .to_owned();
+        navigation::file_link(file, label, path == self.session.path(), depth).on_click(
+            cx.listener(move |editor, _, window, cx| {
                 editor.select_file(path.clone(), window, cx);
-            },
-        ))
+            }),
+        )
     }
 
     pub(super) fn render_file_browser(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let count = self.files.entries.len();
+        let count = self.files.tree.rows.len();
         let mut panel = div().flex().flex_col().flex_1().min_h(px(0.)).child(
             div()
                 .flex()
