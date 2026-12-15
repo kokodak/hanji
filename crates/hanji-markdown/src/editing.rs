@@ -377,7 +377,23 @@ pub(crate) fn renumber_indexed(
     ))
 }
 
+pub fn is_marker_input(text: &str) -> bool {
+    matches!(
+        text.as_bytes().first(),
+        Some(b'*' | b'~' | b'`' | b'[' | b']' | b'(' | b')' | b'!')
+    )
+}
+
 pub fn marker_autocomplete_edit(
+    text: &str,
+    range: &Range<usize>,
+    new_text: &str,
+) -> Option<(Range<usize>, String, Range<usize>)> {
+    let document = hanji_core::Document::new(text);
+    crate::MarkdownIndex::new(&document, false).marker_autocomplete_edit(range, new_text)
+}
+
+pub(crate) fn marker_autocomplete_edit_in_row(
     text: &str,
     range: &Range<usize>,
     new_text: &str,
@@ -469,6 +485,15 @@ fn empty_strong_pair(prefix: &str, suffix: &str) -> bool {
 }
 
 pub fn marker_skip_offset(text: &str, range: &Range<usize>, new_text: &str) -> Option<usize> {
+    let document = hanji_core::Document::new(text);
+    crate::MarkdownIndex::new(&document, false).marker_skip_offset(range, new_text)
+}
+
+pub(crate) fn marker_skip_offset_in_row(
+    text: &str,
+    range: &Range<usize>,
+    new_text: &str,
+) -> Option<usize> {
     if !range.is_empty()
         || !matches!(
             new_text,
@@ -482,7 +507,6 @@ pub fn marker_skip_offset(text: &str, range: &Range<usize>, new_text: &str) -> O
     if new_text == "`"
         && suffix.starts_with('`')
         && prefix.contains('`')
-        && !has_unclosed_code_fence_before(text, range.start - prefix.len())
         && !crate::projection::is_escaped_marker(text, range.start)
     {
         return Some(range.start + 1);
@@ -493,7 +517,9 @@ pub fn marker_skip_offset(text: &str, range: &Range<usize>, new_text: &str) -> O
     match new_text {
         "]" if suffix.starts_with(']') && prefix.contains('[') => return Some(range.start + 1),
         ")" if suffix.starts_with(')') && prefix.contains('(') => return Some(range.start + 1),
-        "(" if prefix.ends_with(']') && suffix.starts_with("()") => return Some(range.start + 1),
+        "(" if prefix.ends_with(']') && suffix.starts_with("()") => {
+            return Some(range.start + 1);
+        }
         "~" if prefix.ends_with("~~") && suffix.starts_with("~~") => return None,
         "~" | "~~" if suffix.starts_with("~~") && prefix.contains("~~") => {
             return Some(range.start + 2);
@@ -523,6 +549,14 @@ pub fn marker_skip_offset(text: &str, range: &Range<usize>, new_text: &str) -> O
 }
 
 pub fn empty_marker_pair_delete_backward_edit(
+    text: &str,
+    range: &Range<usize>,
+) -> Option<(Range<usize>, String, Range<usize>)> {
+    let document = hanji_core::Document::new(text);
+    crate::MarkdownIndex::new(&document, false).empty_marker_pair_delete_backward_edit(range)
+}
+
+pub(crate) fn empty_marker_pair_delete_backward_edit_in_row(
     text: &str,
     range: &Range<usize>,
 ) -> Option<(Range<usize>, String, Range<usize>)> {
@@ -768,107 +802,8 @@ fn literal_context(text: &str, offset: usize) -> bool {
     }
     let (start, end) = line_bounds_for_offset(text, offset);
     let line = &text[start..end];
-    has_unclosed_code_fence_before(text, start)
-        || crate::projection::inline_code_at(line, offset - start)
+    crate::projection::inline_code_at(line, offset - start)
         || crate::projection::is_escaped_marker(line, offset - start)
-}
-
-fn has_unclosed_code_fence_before(text: &str, offset: usize) -> bool {
-    let Some(prefix) = text.get(..offset) else {
-        return false;
-    };
-    let mut open_fence: Option<CodeFence> = None;
-
-    for line in prefix.lines() {
-        if let Some(fence) = open_fence {
-            if is_closing_code_fence(line, fence.marker, fence.marker_len) {
-                open_fence = None;
-            }
-        } else if let Some(fence) = opening_code_fence(line) {
-            open_fence = Some(fence);
-        }
-    }
-
-    open_fence.is_some()
-}
-
-#[derive(Clone, Copy)]
-struct CodeFence {
-    marker: CodeFenceMarker,
-    marker_len: usize,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CodeFenceMarker {
-    Backtick,
-    Tilde,
-}
-
-impl CodeFenceMarker {
-    fn from_byte(byte: u8) -> Option<Self> {
-        match byte {
-            b'`' => Some(Self::Backtick),
-            b'~' => Some(Self::Tilde),
-            _ => None,
-        }
-    }
-
-    fn byte(self) -> u8 {
-        match self {
-            Self::Backtick => b'`',
-            Self::Tilde => b'~',
-        }
-    }
-}
-
-fn opening_code_fence(line: &str) -> Option<CodeFence> {
-    code_fence(line, 3, false, None)
-}
-
-fn is_closing_code_fence(line: &str, marker: CodeFenceMarker, min_marker_len: usize) -> bool {
-    code_fence(line, min_marker_len, true, Some(marker)).is_some()
-}
-
-fn code_fence(
-    line: &str,
-    min_marker_len: usize,
-    require_trailing_whitespace: bool,
-    required_marker: Option<CodeFenceMarker>,
-) -> Option<CodeFence> {
-    let indent = line
-        .bytes()
-        .take_while(|byte| *byte == b' ')
-        .take(4)
-        .count();
-    if indent >= 4 {
-        return None;
-    }
-
-    let content = &line[indent..];
-    let marker = required_marker.or_else(|| {
-        content
-            .as_bytes()
-            .first()
-            .copied()
-            .and_then(CodeFenceMarker::from_byte)
-    })?;
-    let marker_len = content
-        .bytes()
-        .take_while(|byte| *byte == marker.byte())
-        .count();
-    if marker_len < min_marker_len {
-        return None;
-    }
-
-    if require_trailing_whitespace
-        && !content[marker_len..]
-            .bytes()
-            .all(|byte| matches!(byte, b' ' | b'\t'))
-    {
-        return None;
-    }
-
-    Some(CodeFence { marker, marker_len })
 }
 
 fn line_bounds_for_offset(text: &str, offset: usize) -> (usize, usize) {

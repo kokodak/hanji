@@ -1,9 +1,9 @@
 use hanji_core::{Document, EditorCommand as CoreCommand, Selection, TextEdit, Transaction};
 use hanji_markdown::{
     ListIndentDirection, MarkdownCommand, MarkdownIndex, MarkdownLine, MarkdownProjection,
-    blockquote_newline_edit_for_line, list_newline_edit_for_line, marker_autocomplete_edit,
-    marker_skip_offset, project_document, table_cell_at_offset, table_cell_line_start_for_offset,
-    table_line_break_delete_edit, table_newline_edit, task_marker_state_char_range,
+    blockquote_newline_edit_for_line, list_newline_edit_for_line, project_document,
+    table_cell_at_offset, table_cell_line_start_for_offset, table_line_break_delete_edit,
+    table_newline_edit, task_marker_state_char_range,
 };
 
 use crate::{
@@ -172,7 +172,10 @@ impl Editor {
         let skipped = self.skipped_closer.take();
         let source_range = range.start..range.end;
 
-        if !self.source_mode && matches!(mode, TextInputMode::Typing) {
+        if !self.source_mode
+            && matches!(mode, TextInputMode::Typing)
+            && hanji_markdown::is_marker_input(&text)
+        {
             if let Some(rest) = skipped
                 && range == TextRange::caret(rest.end)
                 && range == self.selection.range()
@@ -183,7 +186,10 @@ impl Editor {
                 self.skipped_closer = (start < rest.end).then(|| TextRange::new(start, rest.end));
                 return Ok(Update::default());
             }
-            if let Some(offset) = marker_skip_offset(self.source(), &source_range, &text) {
+            if let Some(offset) = self
+                .markdown_index()
+                .marker_skip_offset(&source_range, &text)
+            {
                 self.document.set_selection(Selection::caret(offset))?;
                 self.selection = TextSelection::caret(offset);
                 let start = range.start + text.len();
@@ -191,8 +197,9 @@ impl Editor {
                 return Ok(self.update_since(before));
             }
 
-            if let Some((range, replacement, selection_after)) =
-                marker_autocomplete_edit(self.source(), &source_range, &text)
+            if let Some((range, replacement, selection_after)) = self
+                .markdown_index()
+                .marker_autocomplete_edit(&source_range, &text)
             {
                 self.apply_replacement(range, replacement, selection_after)?;
                 return Ok(self.update_since(before));
@@ -526,8 +533,9 @@ impl Editor {
             self.apply_replacement(range, replacement, selection_after)?;
             return Ok(());
         }
-        if let Some((range, replacement, selection_after)) =
-            hanji_markdown::empty_marker_pair_delete_backward_edit(self.source(), &source_range)
+        if let Some((range, replacement, selection_after)) = self
+            .markdown_index()
+            .empty_marker_pair_delete_backward_edit(&source_range)
         {
             self.apply_replacement(range, replacement, selection_after)?;
             return Ok(());
@@ -1192,6 +1200,31 @@ mod pairing_tests {
             type_keys(&mut e, "*");
             assert_eq!(e.source(), "**bold***");
         }
+    }
+
+    #[test]
+    fn paired_typing_and_deletion_respect_literal_rows() {
+        for input in [
+            "<!--\n|\n-->",
+            "```md\n|\n```",
+            "~~~\n|",
+            "    |",
+            "<!--\n```\n|\n-->",
+        ] {
+            let pos = input.find('|').unwrap();
+            let mut e = Editor::new(input.replace('|', ""));
+            e.set_selection(TextSelection::caret(pos)).unwrap();
+            type_keys(&mut e, "![");
+            assert_eq!(e.source(), input.replace('|', "!["));
+            e.replace_text(TextInput::literal("]")).unwrap();
+            e.set_selection(TextSelection::caret(pos + 2)).unwrap();
+            e.execute(Command::DeleteBackward).unwrap();
+            assert_eq!(e.source(), input.replace('|', "!]"));
+        }
+        let mut e = Editor::new("<!--\n```\n-->\n");
+        e.set_selection(TextSelection::caret(e.len())).unwrap();
+        type_keys(&mut e, "![");
+        assert!(e.source().ends_with("![]()"));
     }
 
     #[test]

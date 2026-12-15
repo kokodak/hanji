@@ -1,6 +1,7 @@
 //! Lazy, source-backed access for the editor. Commands that need the complete
 //! document use the same block classification and inline projection functions.
 use super::*;
+use std::ops::Range;
 use std::sync::OnceLock;
 
 struct Index<'a> {
@@ -200,11 +201,46 @@ impl MarkdownIndex {
         rows.unwrap_or_default().filter_map(|i| self.line(i))
     }
 
+    fn marker_source(&self, offset: usize) -> Option<&str> {
+        self.snapshot.with_dependent(|document, cache| {
+            let i = document.line_index_at_offset(offset).ok()?;
+            let row = cache.index.rows.get(i)?;
+            row.allows_markers(document_line(document, i).1)
+                .then_some(document.text())
+        })
+    }
+
+    pub fn marker_autocomplete_edit(
+        &self,
+        range: &Range<usize>,
+        new_text: &str,
+    ) -> Option<(Range<usize>, String, Range<usize>)> {
+        crate::editing::marker_autocomplete_edit_in_row(
+            self.marker_source(range.start)?,
+            range,
+            new_text,
+        )
+    }
+
+    pub fn marker_skip_offset(&self, range: &Range<usize>, new_text: &str) -> Option<usize> {
+        crate::editing::marker_skip_offset_in_row(self.marker_source(range.start)?, range, new_text)
+    }
+
+    pub fn empty_marker_pair_delete_backward_edit(
+        &self,
+        range: &Range<usize>,
+    ) -> Option<(Range<usize>, String, Range<usize>)> {
+        crate::editing::empty_marker_pair_delete_backward_edit_in_row(
+            self.marker_source(range.start)?,
+            range,
+        )
+    }
+
     pub fn list_indent_edit(
         &self,
-        range: &std::ops::Range<usize>,
+        range: &Range<usize>,
         direction: crate::ListIndentDirection,
-    ) -> Option<(Vec<hanji_core::TextEdit>, std::ops::Range<usize>)> {
+    ) -> Option<(Vec<hanji_core::TextEdit>, Range<usize>)> {
         crate::editing::indent_indexed(self.snapshot.borrow_owner(), self, range, direction)
     }
 

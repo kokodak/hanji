@@ -34,7 +34,7 @@ Inline styles are confined to one source line. Unmatched delimiters stay visible
 | Fenced code blocks | Closed backtick or tilde fences using at least three matching markers; content stays literal. |
 | Pipe tables | Rows with a valid delimiter row. Cells render inline styles, code, links and images. Colons on the delimiter select left, center or right alignment. Pipes inside recognized links, images and code spans stay in the cell. |
 
-Unclosed fences, four-space indented non-list lines and HTML comment lines are kept literal, including embedded image examples. Pending headings, incomplete tasks, mismatched fence characters, and unsupported structures remain visible source.
+Unclosed fences, four-space indented non-list lines and HTML comment lines are kept literal, including embedded image examples. An escaped comment opener or one inside inline code leaves subsequent lines unaffected. Pending headings, incomplete tasks, mismatched fence characters, and unsupported structures remain visible source.
 
 ## Live Preview Interaction
 

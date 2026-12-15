@@ -37,6 +37,11 @@ impl Row {
         Some(start..start + self.count)
     }
 
+    pub(super) fn allows_markers(&self, source: &str) -> bool {
+        // A pending strikethrough pair temporarily resembles a tilde fence.
+        self.can_reference() || (self.offset == 0 && source.trim_start() == "~~~~")
+    }
+
     pub(super) fn can_reference(&self) -> bool {
         matches!(self.block, Block::Normal(_) | Block::Table { .. })
     }
@@ -170,27 +175,18 @@ fn append_block(document: &Document, rows: &mut Vec<Row>) {
     }
 }
 
+fn after_comment_open(source: &str) -> Option<&str> {
+    let mut openings = source.match_indices("<!--").peekable();
+    openings.peek()?;
+    let code = code_spans(source, 0, source.len());
+    openings
+        .find(|(i, _)| !is_escaped(source, *i) && !is_inside_code_span(*i, &code))
+        .map(|(i, marker)| &source[i + marker.len()..])
+}
+
 fn read_block(document: &Document, start: usize) -> (Block, usize) {
     let (range, source) = document_line(document, start);
     let remaining = document.line_count() - start;
-    if source.contains("<!--") {
-        let mut open = false;
-        for offset in 0..remaining {
-            let mut rest = document_line(document, start + offset).1;
-            loop {
-                let delimiter = if open { "-->" } else { "<!--" };
-                let Some((_, tail)) = rest.split_once(delimiter) else {
-                    break;
-                };
-                open = !open;
-                rest = tail;
-            }
-            if !open {
-                return (Block::Literal, offset + 1);
-            }
-        }
-        return (Block::Literal, remaining);
-    }
     if let Some(fence) = opening_code_fence(source, range.start) {
         return match find_closing_code_fence(document, start + 1, fence.marker, fence.marker_len) {
             Some((end, _)) => (Block::Fence, end + 1 - start),
@@ -201,6 +197,20 @@ fn read_block(document: &Document, start: usize) -> (Block, usize) {
         && crate::list_item(source).is_none()
     {
         return (Block::Literal, 1);
+    }
+    if let Some(mut rest) = after_comment_open(source) {
+        for offset in 0..remaining {
+            if offset > 0 {
+                rest = document_line(document, start + offset).1;
+            }
+            while let Some((_, tail)) = rest.split_once("-->") {
+                let Some(next) = after_comment_open(tail) else {
+                    return (Block::Literal, offset + 1);
+                };
+                rest = next;
+            }
+        }
+        return (Block::Literal, remaining);
     }
     if remaining >= 2
         && let Some((count, columns)) = table(document, start, source)
@@ -259,6 +269,29 @@ fn definition(source: &str) -> Option<(&str, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn comment_examples_cannot_hide_later_markdown() {
+        for prefix in [
+            "Use `<!--` here",
+            "    <!--",
+            r"Escape \<!--",
+            "```html\n<!--\n```",
+            "`<!--` and <!-- real -->",
+        ] {
+            let d = Document::new(format!("{prefix}\n# Still visible\n**bold**"));
+            let index = MarkdownIndex::new(&d, false);
+            assert_eq!(index.heading_lines().count(), 1, "{prefix}");
+            assert_eq!(
+                index.line(index.line_count() - 1).unwrap().visible_text(),
+                "bold"
+            );
+        }
+        let d = Document::new("`<!--` <!-- real\n![example](hidden.png)\n-->\n# Visible");
+        let index = MarkdownIndex::new(&d, false);
+        assert_eq!(index.image_lines().count(), 0);
+        assert_eq!(index.heading_lines().count(), 1);
+    }
 
     #[test]
     fn a_local_edit_reparses_only_the_changed_and_lookbehind_lines() {

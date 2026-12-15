@@ -17,8 +17,8 @@ pub use command::{
 };
 pub use editing::{
     ListIndentDirection, TABLE_LINE_BREAK_SOURCE, block_prefix_before,
-    blockquote_newline_edit_for_line, empty_marker_pair_delete_backward_edit, list_indent_edit,
-    list_newline_edit_for_line, marker_autocomplete_edit, marker_skip_offset,
+    blockquote_newline_edit_for_line, empty_marker_pair_delete_backward_edit, is_marker_input,
+    list_indent_edit, list_newline_edit_for_line, marker_autocomplete_edit, marker_skip_offset,
     ordered_list_delimiter, renumber_list, table_cell_at_offset, table_cell_line_start_for_offset,
     table_horizontal_caret_offset, table_line_break_caret_offset, table_line_break_delete_edit,
     table_newline_edit, task_marker_state_char_range,
