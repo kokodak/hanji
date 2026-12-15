@@ -44,3 +44,21 @@ The [test](../../apps/hanji/src/integration_tests/benchmark.rs) observes these i
 Each phase ends when the test event queue settles. The runner reports milliseconds and MiB. Timing samples in JSON use nanoseconds and memory samples use bytes. The table shows medians across processes for single observations, and nearest-rank p95 across the 100 input and 160 scroll events per fixture. Individual events from the same process share caches. Compare runs from equivalent hardware and builds.
 
 These are test-process measurements. They exclude application launch, Metal presentation, and display timing. A scroll update duration cannot establish how many frames the display dropped. Whole-process memory includes the test runtime. Use separate native runs to characterize the shipped app.
+
+## Native launch and memory
+
+For an end-to-end process measurement, use an idle Mac with a logged-in desktop and a local **release** build of Hanji.app. Choose a trusted document without remote resources. The probe makes a temporary copy and opens visible Hanji windows. Leave the windows alone until the run finishes. Use a dedicated test account to keep the environment stable.
+
+```sh
+mkdir -p target/benchmarks
+xcrun swiftc -O scripts/benchmarks/launch.swift -o target/benchmarks/launch
+target/benchmarks/launch /path/to/Hanji.app /path/to/document.md > target/benchmarks/native.json
+```
+
+The [probe](../../scripts/benchmarks/launch.swift) launches the app bundle's executable directly. It alternates the welcome screen and the supplied file, reversing order each round. Discard the first four rounds, then use the median of five runs per case. The OS file cache is warm. No existing app instance is quit.
+
+- `windowMS` starts immediately before spawning the child process. It ends on the first observation of an on-screen layer-zero window at least 300 × 180 points in that process. The probe polls approximately every 8 ms. A registered window does not confirm the text has appeared or input is ready.
+- `footprintBytes` records the child process's physical footprint every 250 ms after window detection. For each measured run, take the median of the last eight samples of the six-second observation.
+- `peakBytes` is the kernel's process lifetime high-water mark at the last sample. Divide by 1,048,576 for MiB. This probe measures the Hanji process only.
+
+The probe uses window metadata and process statistics. It does not record screen contents. Record the app revision, hardware, power mode and display settings alongside results. Avoid combining these values with GPUI test-process measurements.
