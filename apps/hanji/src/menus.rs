@@ -16,6 +16,7 @@ pub(super) fn app_menus() -> Vec<Menu> {
             items: vec![
                 MenuItem::action("New", NewDocument),
                 MenuItem::action("Open…", OpenDocument),
+                MenuItem::action("Find File…", FindFile),
                 MenuItem::separator(),
                 MenuItem::action("Close", CloseDocument),
                 MenuItem::action("Save", Save),

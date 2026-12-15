@@ -169,6 +169,49 @@ fn new_document_waits_for_a_successful_save_or_explicit_discard(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn file_filter_routes_keys_and_preserves_the_document_until_open(cx: &mut TestAppContext) {
+    let root = browser_folder("file-filter");
+    let (view, cx) = editor_window(cx, "");
+    pick(&view, cx, &root.join("other.md"));
+    let duration = Duration::from_millis(FILE_BROWSER_ANIMATION_DURATION_MS);
+    cx.background_executor.advance_clock(duration);
+    cx.simulate_keystrokes("cmd-shift-e");
+    cx.background_executor.advance_clock(duration);
+    cx.simulate_keystrokes("cmd-p");
+    cx.simulate_input("missing");
+    cx.simulate_keystrokes("enter escape");
+    cx.background_executor.advance_clock(duration);
+    view.update(cx, |editor, _| {
+        assert!(!editor.file_browser_visible);
+        assert_eq!(editor.session.editor().source(), "other.md");
+        assert!(!editor.session.is_dirty());
+    });
+    cx.simulate_keystrokes("cmd-p");
+    cx.simulate_input("A.");
+    cx.simulate_keystrokes("down up down enter");
+    cx.run_until_parked();
+    view.update(cx, |editor, _| {
+        assert_eq!(editor.session.path(), root.join("beta.md"));
+        assert!(!editor.file_browser_visible);
+        assert!(!editor.session.is_dirty());
+    });
+    cx.simulate_input("save ");
+    cx.simulate_keystrokes("cmd-p");
+    cx.simulate_input("ALPH");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_prompt_answer("Save");
+    cx.run_until_parked();
+    view.update(cx, |editor, _| {
+        assert_eq!(editor.session.path(), root.join("alpha.md"));
+        assert_eq!(
+            std::fs::read_to_string(root.join("beta.md")).unwrap(),
+            "save beta.md"
+        );
+    });
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
 fn reuses_the_folder_until_activation_and_ignores_superseded_scans(cx: &mut TestAppContext) {
     let root = browser_folder("activation");
     let previous = browser_folder("previous");
@@ -205,7 +248,9 @@ fn reuses_the_folder_until_activation_and_ignores_superseded_scans(cx: &mut Test
 }
 
 #[gpui::test]
-fn nested_folders_toggle_independently_and_reveal_the_selected_path(cx: &mut TestAppContext) {
+fn nested_folders_toggle_independently_and_search_reveals_the_selected_path(
+    cx: &mut TestAppContext,
+) {
     let root = browser_folder("nested-tree");
     let guide = root.join("guide");
     let parts = guide.join("parts");
@@ -240,9 +285,9 @@ fn nested_folders_toggle_independently_and_reveal_the_selected_path(cx: &mut Tes
     click("+ guide/", cx);
     click("- parts/", cx);
     click("- guide/", cx);
-    view.update_in(cx, |editor, window, cx| {
-        editor.open_local_document(parts.join("summary.md"), OpenSource::Sidebar, window, cx);
-    });
+    cx.simulate_keystrokes("cmd-p");
+    cx.simulate_input("summary");
+    cx.simulate_keystrokes("enter");
     cx.simulate_prompt_answer("Discard");
     cx.run_until_parked();
     view.update(cx, |editor, _| {

@@ -392,6 +392,12 @@ fn configure_app_actions(cx: &mut App) {
         KeyBinding::new("cmd-shift-z", Redo, None),
         KeyBinding::new("cmd-n", NewDocument, None),
         KeyBinding::new("cmd-o", OpenDocument, None),
+        KeyBinding::new("cmd-p", FindFile, None),
+        KeyBinding::new("up", PreviousFile, Some("FileFilter")),
+        KeyBinding::new("down", NextFile, Some("FileFilter")),
+        KeyBinding::new("enter", AcceptFile, Some("FileFilter")),
+        KeyBinding::new("tab", NextFile, Some("FileFilter")),
+        KeyBinding::new("shift-tab", PreviousFile, Some("FileFilter")),
         KeyBinding::new("cmd-s", Save, None),
         KeyBinding::new("cmd-shift-s", SaveAs, None),
         KeyBinding::new("cmd-w", CloseDocument, None),
@@ -475,6 +481,10 @@ actions!(
         Redo,
         NewDocument,
         OpenDocument,
+        FindFile,
+        PreviousFile,
+        NextFile,
+        AcceptFile,
         Save,
         SaveAs,
         CloseDocument,
@@ -862,6 +872,7 @@ impl Hanji {
             return;
         }
         if self.file_browser_visible {
+            self.dismiss_file_filter(window, cx);
             self.file_browser_visible = false;
         } else {
             self.show_file_browser(window, cx);
@@ -1118,6 +1129,7 @@ impl Hanji {
                             editor.status_message = Some("Saved.".to_string());
                             editor.clear_recovery();
                             editor.last_edited_at = SystemTime::now();
+                            editor.dismiss_file_filter(window, cx);
                             editor.update_file_browser_root_for_session();
                             editor.refresh_files(cx);
                             editor.update_window_title(window);
@@ -1138,6 +1150,7 @@ impl Hanji {
     }
 
     fn open_document(&mut self, _: &OpenDocument, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_file_filter(window, cx);
         self.reset_caret_blink();
         let selection = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -1248,6 +1261,7 @@ impl Hanji {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.dismiss_file_filter(window, cx);
         window.focus(&self.focus_handle);
         self.marked_range = None;
         self.table_cell_selection = None;
@@ -1761,6 +1775,7 @@ impl Hanji {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.dismiss_file_filter(window, cx);
         self.search = None;
         self.clear_recovery();
         self.persistence.reset_watch();
@@ -2603,6 +2618,7 @@ impl Render for Hanji {
             .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::new_document))
             .on_action(cx.listener(Self::open_document))
+            .on_action(cx.listener(Self::find_file))
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(Self::save_as))
             .on_action(cx.listener(Self::close_document))

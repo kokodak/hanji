@@ -133,6 +133,23 @@ pub(crate) fn markdown_files_in(root: &Path) -> io::Result<Vec<MarkdownFile>> {
     Ok(files)
 }
 
+/// Prefer filename matches, then include matches in the relative path.
+pub(crate) fn matching_files(files: &[MarkdownFile], query: &str) -> Vec<usize> {
+    let query = query.trim().to_lowercase();
+    let mut names = Vec::new();
+    let mut paths = Vec::new();
+    for (index, file) in files.iter().enumerate() {
+        let name = file.search_key.rsplit('/').next().unwrap();
+        if name.contains(&query) {
+            names.push(index);
+        } else if file.search_key.contains(&query) {
+            paths.push(index);
+        }
+    }
+    names.extend(paths);
+    names
+}
+
 pub(crate) fn folder_label(path: &Path) -> String {
     path.file_name()
         .and_then(|name| name.to_str())
@@ -246,6 +263,11 @@ mod tests {
         let files = markdown_files_in(&root).unwrap();
         assert_eq!(files.len(), 3);
         assert_eq!(markdown_files_in(&root.join("target")).unwrap().len(), 1);
+        let matches = matching_files(&files, " NOTes ");
+        assert_eq!(matches.len(), 3);
+        assert_eq!(files[matches[0]].label, "Notes.md");
+        assert_eq!(matching_files(&files, "readme").len(), 2);
+        assert!(matching_files(&files, "absent").is_empty());
         fs::remove_dir_all(root).unwrap();
     }
 

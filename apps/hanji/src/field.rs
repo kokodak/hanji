@@ -6,6 +6,7 @@ pub(super) struct Field {
     pub focus: FocusHandle,
     editor: Editor,
     placeholder: &'static str,
+    key_context: &'static str,
     marked: Option<Range<usize>>,
     layout: Option<(ShapedLine, Point<Pixels>)>,
 }
@@ -18,8 +19,15 @@ impl Field {
             focus: cx.focus_handle(),
             editor,
             placeholder,
+            key_context: "SearchField",
             marked: None,
             layout: None,
+        }
+    }
+    pub fn file_filter(cx: &mut Context<Self>) -> Self {
+        Self {
+            key_context: "FileFilter",
+            ..Self::new("File name", cx)
         }
     }
     pub fn value(&self) -> &str {
@@ -248,7 +256,7 @@ impl Render for Field {
             }))
             .cursor_text()
             .track_focus(&self.focus)
-            .key_context("SearchField")
+            .key_context(self.key_context)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::click))
             .on_action(cx.listener(|f, _: &SelectAll, w, cx| f.select_all(w, cx)))
             .on_action(cx.listener(|f, _: &Home, _, cx| f.move_to_edge(false, false, cx)))

@@ -10,6 +10,7 @@ The desktop app binds these shortcuts in [`main.rs`](../../apps/hanji/src/main.r
 | --- | --- |
 | New document | ⌘ N |
 | Open Markdown file or folder | ⌘ O |
+| Find file in the current folder | ⌘ P |
 | Save | ⌘ S |
 | Save As | ⌘ Shift S |
 | Close document | ⌘ W |
@@ -19,7 +20,9 @@ The desktop app binds these shortcuts in [`main.rs`](../../apps/hanji/src/main.r
 
 **New** keeps the current folder and uses it as the initial save location. If a new or opened document would replace unsaved work, choose **Save**, **Cancel**, or **Discard**.
 
-**Files** shows folders containing Markdown documents. Click `+ folder/` to expand it or `- folder/` to collapse it.
+**Find File** filters the current list by filename or relative path, ignoring case. Filename matches come first. Use ↑ and ↓ or Shift Tab and Tab to select a result, Enter to open it, and Escape to cancel. With no folder selected, ⌘ P opens the file or folder picker. Hover over a file to see its full path.
+
+**Files** shows folders containing Markdown documents. Click `+ folder/` to expand it or `- folder/` to collapse it. Find File searches collapsed folders too. Opening a result reveals its parent folders.
 
 The list refreshes when the window becomes active. Folder scans skip nested `.git`, `.hg`, `.svn`, `target`, `node_modules`, `.venv`, `.build`, and `.next` directories. You can open one of these directories directly.
 

@@ -56,6 +56,7 @@ impl Hanji {
     }
 
     fn open_search(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_file_filter(window, cx);
         if self.welcome_visible {
             return;
         }
@@ -102,6 +103,9 @@ impl Hanji {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.dismiss_file_filter(window, cx) {
+            return;
+        }
         if self.image_resize.take().is_some() {
             cx.notify();
             return;
