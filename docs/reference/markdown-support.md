@@ -10,7 +10,7 @@ Hanji implements a focused, source-backed subset of Markdown. This is a behavior
 | --- | --- |
 | Emphasis | Single asterisks or underscores such as `*text*` and `_text_`; markers hide when inactive. |
 | Strong | Double asterisks or underscores such as `**text**` and `__text__`; markers hide when inactive. |
-| Strong emphasis | Triple asterisks or underscores; strong and emphasis styles compose. |
+| Strong emphasis | Triple asterisks or underscores combine both styles. Nested styles on one line may share an opening or closing run, as in `**one *two***` or `***one** two*`. |
 | Strikethrough | Exact double-tilde delimiters such as `~~text~~`. |
 | Inline code | Content enclosed by matching backtick runs; Markdown-looking content inside stays literal. |
 | Inline images | `![alt](path)` or `![](path)`. Show relative files and HTTPS images in place of image syntax. Supported formats are PNG, JPEG, GIF, WebP, BMP, and TIFF. |
@@ -19,7 +19,7 @@ Hanji implements a focused, source-backed subset of Markdown. This is a behavior
 | Raw URLs | Plain HTTP and HTTPS URLs without source rewriting; common trailing punctuation is excluded. |
 | Escapes | Backslash before supported ASCII punctuation; the backslash hides when inactive. |
 
-Longer or malformed delimiter runs remain source text. Styled wrappers can compose over text, links, autolinks, raw URLs, and inline code while inline-code content retains literal precedence.
+Inline styles are confined to one source line. Unmatched delimiters stay visible, including across blank lines. Styled wrappers can compose over text, links, autolinks, raw URLs, and inline code while inline-code content retains literal precedence.
 
 ## Line and Block Syntax
 

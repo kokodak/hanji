@@ -2377,7 +2377,6 @@ enum InlineSpan {
     RawUrl(RawUrlSpan),
     Code(CodeSpan),
     Emphasis(EmphasisPair),
-    StrongEmphasis(StrongEmphasisPair),
     Strikethrough(StrikethroughPair),
     Link(LinkSpan),
 }
@@ -2390,7 +2389,6 @@ impl InlineSpan {
             Self::RawUrl(span) => span.start,
             Self::Code(span) => span.opening_start,
             Self::Emphasis(pair) => pair.opening_start,
-            Self::StrongEmphasis(pair) => pair.opening_start,
             Self::Strikethrough(pair) => pair.opening_start,
             Self::Link(span) => span.opening_start,
         }
@@ -2403,7 +2401,6 @@ impl InlineSpan {
             Self::RawUrl(span) => span.end,
             Self::Code(span) => span.closing_start + span.len,
             Self::Emphasis(pair) => pair.closing_start + pair.kind.marker_len(),
-            Self::StrongEmphasis(pair) => pair.closing_start + 3,
             Self::Strikethrough(pair) => pair.closing_start + STRIKETHROUGH_MARKER_LEN,
             Self::Link(span) => span.closing_start + 1,
         }
@@ -2412,7 +2409,6 @@ impl InlineSpan {
     fn priority(self) -> u8 {
         match self {
             Self::Escape(_) => 0,
-            Self::StrongEmphasis(_) => 1,
             Self::Code(_) => 2,
             Self::Autolink(_) => 3,
             Self::Link(_) => 4,
@@ -2458,12 +2454,6 @@ struct EmphasisPair {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct StrongEmphasisPair {
-    opening_start: usize,
-    closing_start: usize,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct StrikethroughPair {
     opening_start: usize,
     closing_start: usize,
@@ -2481,6 +2471,7 @@ struct LinkSpan {
 enum EmphasisDelimiterKind {
     Emphasis,
     Strong,
+    Both,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2495,6 +2486,7 @@ impl EmphasisDelimiterKind {
         match self {
             Self::Emphasis => 1,
             Self::Strong => 2,
+            Self::Both => 3,
         }
     }
 }
@@ -2523,31 +2515,20 @@ fn inline_spans(source: &str, start: usize, end: usize) -> Vec<InlineSpan> {
     let link_spans = link_spans(source, start, end);
     let raw_url_spans = raw_url_spans(source, start, end);
     let strikethrough_pairs = strikethrough_pairs(source, start, end, &code_spans);
-    let mut emphasis_pairs = emphasis_pairs(source, b'*', start, end, &code_spans);
-    if source.as_bytes()[start..end].contains(&b'_') {
-        emphasis_pairs.extend(self::emphasis_pairs(source, b'_', start, end, &code_spans));
-    }
-    let mut strong_emphasis_pairs = strong_emphasis_pairs(source, b'*', start, end, &code_spans);
-    if source.as_bytes()[start..end].contains(&b'_') {
-        strong_emphasis_pairs.extend(self::strong_emphasis_pairs(
-            source,
-            b'_',
-            start,
-            end,
-            &code_spans,
-        ));
+    for delimiter in [b'*', b'_'] {
+        if source.as_bytes()[start..end].contains(&delimiter) {
+            candidates.extend(
+                emphasis_pairs(source, delimiter, start, end, &code_spans)
+                    .into_iter()
+                    .map(InlineSpan::Emphasis),
+            );
+        }
     }
 
     candidates.extend(
         escape_spans(source, start, end)
             .into_iter()
             .map(InlineSpan::Escape),
-    );
-    candidates.extend(
-        strong_emphasis_pairs
-            .iter()
-            .copied()
-            .map(InlineSpan::StrongEmphasis),
     );
     candidates.extend(code_spans.iter().copied().map(InlineSpan::Code));
     candidates.extend(autolink_spans.iter().copied().map(InlineSpan::Autolink));
@@ -2559,7 +2540,6 @@ fn inline_spans(source: &str, start: usize, end: usize) -> Vec<InlineSpan> {
             .copied()
             .map(InlineSpan::Strikethrough),
     );
-    candidates.extend(emphasis_pairs.iter().copied().map(InlineSpan::Emphasis));
 
     candidates.sort_by_key(|span| (span.start(), span.priority(), span.end()));
 
@@ -2981,9 +2961,12 @@ fn emphasis_pairs(
     end: usize,
     code_spans: &[CodeSpan],
 ) -> Vec<EmphasisPair> {
+    use EmphasisDelimiterKind::{Both, Emphasis, Strong};
+
     let mut pairs = Vec::new();
-    let mut pending_emphasis = None;
+    let mut pending_emphasis: Option<usize> = None;
     let mut pending_strong = None;
+    let mut pending_both = None;
     let mut search_start = start;
 
     while let Some((marker_start, kind)) =
@@ -2997,9 +2980,45 @@ fn emphasis_pairs(
         let can_open = can_open_emphasis(source, marker_start, marker_len, end)
             && (delimiter != b'_'
                 || !previous_char(source, marker_start).is_some_and(char::is_alphanumeric));
+        search_start = marker_start + marker_len;
+        // A triple run can close two distinct openers. Only emit the outer
+        // pair here. Projecting its contents will match the inner pair.
+        if kind == Both
+            && can_close
+            && let (Some(single), Some(double)) = (pending_emphasis, pending_strong)
+            && pending_both.is_none_or(|pos| pos < single.min(double))
+        {
+            let outer = if single < double { Emphasis } else { Strong };
+            pairs.push(EmphasisPair {
+                kind: outer,
+                opening_start: single.min(double),
+                closing_start: marker_start + 3 - outer.marker_len(),
+            });
+            pending_emphasis = None;
+            pending_strong = None;
+            continue;
+        }
+
+        // In the reverse order the first close leaves the other part of
+        // the triple opener pending until we see its matching delimiter.
+        if can_close && let Some(open) = pending_both {
+            let outer = match kind {
+                Emphasis if pending_emphasis.is_none() => Some(&mut pending_strong),
+                Strong if pending_strong.is_none() => Some(&mut pending_emphasis),
+                _ => None,
+            };
+            if let Some(outer) = outer
+                && outer.is_none()
+            {
+                *outer = Some(open);
+                pending_both = None;
+                continue;
+            }
+        }
         let pending_opening = match kind {
-            EmphasisDelimiterKind::Emphasis => &mut pending_emphasis,
-            EmphasisDelimiterKind::Strong => &mut pending_strong,
+            Emphasis => &mut pending_emphasis,
+            Strong => &mut pending_strong,
+            Both => &mut pending_both,
         };
 
         if let Some(opening_start) = *pending_opening
@@ -3015,88 +3034,9 @@ fn emphasis_pairs(
         } else if can_open {
             *pending_opening = Some(marker_start);
         }
-
-        search_start = marker_start + marker_len;
-    }
-
-    pairs.sort_by_key(|pair| pair.opening_start);
-    pairs
-}
-
-fn strong_emphasis_pairs(
-    source: &str,
-    delimiter: u8,
-    start: usize,
-    end: usize,
-    code_spans: &[CodeSpan],
-) -> Vec<StrongEmphasisPair> {
-    let mut pairs = Vec::new();
-    let mut pending = None;
-    let mut search_start = start;
-
-    while let Some(marker_start) =
-        find_exact_strong_emphasis_marker(source, delimiter, search_start, end, code_spans)
-    {
-        let marker_len = 3;
-        let can_close = can_close_emphasis(source, marker_start)
-            && (delimiter != b'_'
-                || !next_char(source, marker_start + marker_len, end)
-                    .is_some_and(char::is_alphanumeric));
-        let can_open = can_open_emphasis(source, marker_start, marker_len, end)
-            && (delimiter != b'_'
-                || !previous_char(source, marker_start).is_some_and(char::is_alphanumeric));
-
-        if let Some(opening_start) = pending
-            && can_close
-            && opening_start + marker_len < marker_start
-        {
-            pairs.push(StrongEmphasisPair {
-                opening_start,
-                closing_start: marker_start,
-            });
-            pending = None;
-        } else if can_open {
-            pending = Some(marker_start);
-        }
-
-        search_start = marker_start + marker_len;
     }
 
     pairs
-}
-
-fn find_exact_strong_emphasis_marker(
-    source: &str,
-    delimiter: u8,
-    search_start: usize,
-    end: usize,
-    code_spans: &[CodeSpan],
-) -> Option<usize> {
-    let bytes = source.as_bytes();
-    let mut cursor = search_start;
-
-    while cursor < end {
-        if bytes[cursor] == delimiter {
-            if is_escaped(source, cursor) {
-                cursor += 1;
-                continue;
-            }
-
-            let marker_start = cursor;
-
-            while cursor < end && bytes[cursor] == delimiter {
-                cursor += 1;
-            }
-
-            if !is_inside_code_span(marker_start, code_spans) && cursor - marker_start == 3 {
-                return Some(marker_start);
-            }
-        } else {
-            cursor += 1;
-        }
-    }
-
-    None
 }
 
 fn find_exact_emphasis_marker(
@@ -3129,6 +3069,7 @@ fn find_exact_emphasis_marker(
             return match cursor - marker_start {
                 1 => Some((marker_start, EmphasisDelimiterKind::Emphasis)),
                 2 => Some((marker_start, EmphasisDelimiterKind::Strong)),
+                3 => Some((marker_start, EmphasisDelimiterKind::Both)),
                 _ => continue,
             };
         }
@@ -3215,21 +3156,21 @@ fn push_projected_inline<'a>(
                     style,
                 );
             }
+            EmphasisDelimiterKind::Both => {
+                push_style_wrapped_inlines(
+                    projection,
+                    source,
+                    source_start,
+                    pair.opening_start,
+                    pair.opening_start + 3,
+                    pair.closing_start,
+                    3,
+                    ProjectedInlineStyle::strong_emphasis(),
+                    style,
+                    None,
+                );
+            }
         },
-        InlineSpan::StrongEmphasis(pair) => {
-            push_style_wrapped_inlines(
-                projection,
-                source,
-                source_start,
-                pair.opening_start,
-                pair.opening_start + 3,
-                pair.closing_start,
-                3,
-                ProjectedInlineStyle::strong_emphasis(),
-                style,
-                None,
-            );
-        }
         InlineSpan::Strikethrough(pair) => {
             push_strikethrough_inline(
                 projection,
@@ -5813,6 +5754,68 @@ mod tests {
         assert_eq!(inlines[0].kind, MarkdownInline::Text);
         assert_eq!(inlines[1].source, "*soft*");
         assert!(matches!(inlines[1].kind, MarkdownInline::Emphasis { .. }));
+    }
+
+    #[test]
+    fn nested_emphasis_can_share_an_opening_or_closing_run() {
+        for source in [
+            "**one *two***",
+            "*one **two***",
+            "__one _two___",
+            "_one __two___",
+            "***one* two**",
+            "***one** two*",
+            "___one_ two__",
+            "___one__ two_",
+        ] {
+            let d = Document::new(source);
+            let p = project_document(&d);
+            let line = &p.lines()[0];
+            assert_eq!(line.visible_text(), "one two", "{source}");
+            let (both, outer) = if source.starts_with("***") || source.starts_with("___") {
+                ("one", "two")
+            } else {
+                ("two", "one")
+            };
+            let inner = line.inlines.iter().find(|i| i.content == both).unwrap();
+            assert_eq!(inner.style, ProjectedInlineStyle::strong_emphasis());
+            let other = line
+                .inlines
+                .iter()
+                .find(|i| i.content.trim() == outer)
+                .unwrap();
+            assert_ne!(other.style.strong, other.style.emphasis);
+            assert_eq!(
+                line.visible_text_revealing_source_in(Some(TextRange::caret(
+                    inner.content_range.start + 1
+                ))),
+                source
+            );
+            for i in 0..=line.visible_len() {
+                assert_eq!(
+                    line.source_to_visible_offset(line.visible_to_source_caret_offset(i)),
+                    i
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unmatched_inline_styles_do_not_cross_source_lines() {
+        let d = Document::new("**one\n\ntwo**\n*three\nfour*\n`**literal *stars***`");
+        let p = project_document(&d);
+        let text: Vec<_> = p.lines().iter().map(|l| l.visible_text()).collect();
+        assert_eq!(
+            text,
+            [
+                "**one",
+                "",
+                "two**",
+                "*three",
+                "four*",
+                "**literal *stars***"
+            ]
+        );
     }
 
     #[test]
