@@ -64,7 +64,7 @@ The semantic reveal rules are defined in [Live Preview](../design/live-preview.m
 - Enter continues lists and blockquotes from within their content. At the start of the source line it leaves the marker on the original item. Numbering stays within the same quote prefix.
 - Backspace at the start of heading, quote, or list content removes one marker in live preview. A task first becomes a regular list item.
 - Renumber consecutive ordered siblings on Enter, indentation changes and line deletion. A blank line starts a separate list.
-- List indentation and outdentation.
+- Tab indents a list item under the previous sibling's content column, including the width of a numbered marker. Shift Tab returns it to the parent column. Contiguous child items move with their parent.
 - Task continuation as unchecked and source-backed task toggling.
 - Table-aware newline, deletion, horizontal movement, and copy behavior.
 - With no selection, formatting shortcuts insert a pair around the caret. Multiline formatting works on each nonempty line and preserves list markers. Pasting an HTTP(S) URL over a plain single-line selection creates a link in live preview.

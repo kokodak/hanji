@@ -1,10 +1,9 @@
 use hanji_core::{Document, EditorCommand as CoreCommand, Selection, TextEdit, Transaction};
 use hanji_markdown::{
     ListIndentDirection, MarkdownCommand, MarkdownIndex, MarkdownLine, MarkdownProjection,
-    blockquote_newline_edit_for_line, list_indent_edit, list_newline_edit_for_line,
-    marker_autocomplete_edit, marker_skip_offset, project_document, table_cell_at_offset,
-    table_cell_line_start_for_offset, table_line_break_delete_edit, table_newline_edit,
-    task_marker_state_char_range,
+    blockquote_newline_edit_for_line, list_newline_edit_for_line, marker_autocomplete_edit,
+    marker_skip_offset, project_document, table_cell_at_offset, table_cell_line_start_for_offset,
+    table_line_break_delete_edit, table_newline_edit, task_marker_state_char_range,
 };
 
 use crate::{
@@ -603,6 +602,17 @@ impl Editor {
         let projection = self.projection_index();
         let index = self.document.line_index_at_offset(range.start)?;
         let line = projection.line(index).ok_or(Error::InvalidRange)?;
+        if matches!(line.kind, MarkdownLine::ListItem { .. })
+            && range.is_empty()
+            && line
+                .marker_range
+                .is_some_and(|marker| marker.end == range.start)
+            && range.start == line.range.end
+            && line.source[hanji_markdown::blockquote_content_start(line.source).unwrap_or(0)..]
+                .starts_with(' ')
+        {
+            return self.change_list_indent(ListIndentDirection::Decrease);
+        }
         if range.is_empty()
             && range.start == line.range.end
             && line.language_range().is_some()
@@ -656,8 +666,9 @@ impl Editor {
     fn change_list_indent(&mut self, direction: ListIndentDirection) -> Result<(), Error> {
         let range = self.selection.range();
         let source_range = range.start..range.end;
-        let Some((edits, selection_after)) =
-            list_indent_edit(self.source(), &source_range, direction)
+        let Some((edits, selection_after)) = self
+            .markdown_index()
+            .list_indent_edit(&source_range, direction)
         else {
             return Ok(());
         };
@@ -1223,6 +1234,48 @@ mod pairing_tests {
 mod list_tests {
     use super::*;
     #[test]
+    fn indent_follows_parent_width_and_keeps_children_attached() {
+        for (src, nested) in [
+            (
+                "10. first\r\n11. second\r\n12. third",
+                "10. first\r\n    1. second\r\n11. third",
+            ),
+            (
+                "- first\n- second\n  - sub\n- third",
+                "- first\n  - second\n    - sub\n- third",
+            ),
+            (
+                "> 1. first\n> 2. second\n> 3. third",
+                "> 1. first\n>    1. second\n> 2. third",
+            ),
+            (
+                "- [ ] first\n- second\n  - sub",
+                "- [ ] first\n  - second\n    - sub",
+            ),
+        ] {
+            let mut e = Editor::new(src);
+            let p = src.find("second").unwrap();
+            e.set_selection(TextSelection::caret(p)).unwrap();
+            e.execute(Command::Indent).unwrap();
+            assert_eq!(e.source(), nested);
+            assert_eq!(e.selection().head(), nested.find("second").unwrap());
+            e.execute(Command::Outdent).unwrap();
+            assert_eq!(e.source(), src);
+            e.execute(Command::Undo).unwrap();
+            assert_eq!(e.source(), nested);
+            e.execute(Command::Undo).unwrap();
+            assert_eq!(e.source(), src);
+        }
+    }
+
+    #[test]
+    fn empty_ordered_item_returns_to_its_parent_column() {
+        let mut e = Editor::new("10. first\n    1. ");
+        e.set_selection(TextSelection::caret(e.len())).unwrap();
+        e.execute(Command::InsertNewline).unwrap();
+        assert_eq!(e.source(), "10. first\n11. ");
+    }
+    #[test]
     fn enter_respects_prefix_boundaries_and_literal_rows() {
         for src in [
             "- task",
@@ -1296,7 +1349,7 @@ mod list_tests {
         let mut e = Editor::new("1) a\n2) b\n3) c");
         e.set_selection(TextSelection::caret(9)).unwrap();
         e.execute(Command::Indent).unwrap();
-        assert_eq!(e.source(), "1) a\n  1) b\n2) c");
+        assert_eq!(e.source(), "1) a\n   1) b\n2) c");
         e.execute(Command::Outdent).unwrap();
         assert_eq!(e.source(), "1) a\n2) b\n3) c");
         e.set_selection(TextSelection::new(5, 10)).unwrap();

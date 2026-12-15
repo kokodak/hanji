@@ -196,6 +196,14 @@ impl MarkdownIndex {
         rows.unwrap_or_default().filter_map(|i| self.line(i))
     }
 
+    pub fn list_indent_edit(
+        &self,
+        range: &std::ops::Range<usize>,
+        direction: crate::ListIndentDirection,
+    ) -> Option<(Vec<hanji_core::TextEdit>, std::ops::Range<usize>)> {
+        crate::editing::indent_indexed(self.snapshot.borrow_owner(), self, range, direction)
+    }
+
     pub fn renumber_list(
         &self,
         changed: TextRange,

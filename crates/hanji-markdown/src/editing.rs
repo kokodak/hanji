@@ -127,100 +127,130 @@ pub fn list_indent_edit(
     range: &Range<usize>,
     direction: ListIndentDirection,
 ) -> Option<(Vec<TextEdit>, Range<usize>)> {
-    let mut edits = Vec::new();
-    let mut fence = None;
-    for line_range in selected_list_line_ranges(text, range) {
-        let source = text[line_range.start..line_range.end].trim_end_matches('\r');
-        let content = if let Some(CodeFence { marker, marker_len }) = fence {
-            if is_closing_code_fence(source, marker, marker_len) {
-                fence = None;
-                continue;
-            }
-            true
-        } else {
-            fence = opening_code_fence(source);
-            if fence.is_some() {
-                continue;
-            }
-            false
-        };
-        if line_range.end < range.start {
-            continue;
-        }
-        if content || list_item(source).is_some() {
-            if let Some(edit) = indent_edit_for_line(text, line_range, direction) {
-                edits.push(edit);
-            }
-        }
+    let doc = hanji_core::Document::new(text);
+    crate::MarkdownIndex::new(&doc, false).list_indent_edit(range, direction)
+}
+
+pub(crate) fn indent_indexed(
+    document: &hanji_core::Document,
+    index: &crate::MarkdownIndex,
+    range: &Range<usize>,
+    direction: ListIndentDirection,
+) -> Option<(Vec<TextEdit>, Range<usize>)> {
+    use crate::{MarkdownCodeBlockLine, MarkdownLine};
+    let first = document.line_index_at_offset(range.start).ok()?;
+    let mut last = document.line_index_at_offset(range.end).ok()?;
+    if last > first && range.end == document.line_range(last)?.start {
+        last -= 1;
     }
 
+    let row = |i| {
+        let r = document.line_range(i)?;
+        Some((r.start, &document.text()[r.start..r.end]))
+    };
+    let mut edits = Vec::new();
+    // A selected parent and its contiguous descendants move by the same
+    // amount, even when the selection stops before the last child.
+    let mut group: Option<(&str, usize, usize)> = None;
+    for i in first..index.line_count() {
+        let (start, source) = row(i)?;
+        let (pos, width) = match index.line_kind(i)? {
+            MarkdownLine::ListItem { .. } => {
+                let quote = &source[..blockquote_content_start(source).unwrap_or(0)];
+                let indent = list_indent_len(&source[quote.len()..]);
+                let width = match group {
+                    Some((prefix, depth, shift))
+                        if prefix == quote && indent >= depth && (i <= last || indent > depth) =>
+                    {
+                        shift
+                    }
+                    _ if i > last => break,
+                    _ => {
+                        let shift = list_shift(document, index, i, quote, indent, direction);
+                        group = Some((quote, indent, shift));
+                        shift
+                    }
+                };
+                (start + quote.len(), width)
+            }
+            _ if i > last => break,
+            MarkdownLine::CodeBlock {
+                role: MarkdownCodeBlockLine::Content,
+            } => {
+                group = None;
+                let width = match direction {
+                    ListIndentDirection::Increase => LIST_INDENT_WIDTH,
+                    ListIndentDirection::Decrease => list_indent_len(source).min(LIST_INDENT_WIDTH),
+                };
+                (start, width)
+            }
+            _ => {
+                group = None;
+                continue;
+            }
+        };
+        if width > 0 {
+            edits.push(match direction {
+                ListIndentDirection::Increase => TextEdit::insert(pos, " ".repeat(width)),
+                ListIndentDirection::Decrease => {
+                    TextEdit::replace(TextRange::new(pos, pos + width), "")
+                }
+            });
+        }
+    }
     if edits.is_empty() {
         return None;
     }
-
     let selection_after = transform_range_after_edits(range, &edits);
     Some((edits, selection_after))
 }
 
-fn selected_list_line_ranges(text: &str, range: &Range<usize>) -> Vec<TextRange> {
-    let effective_end = effective_line_selection_end(text, range);
-    let mut line_ranges = Vec::new();
-    let mut line_start = 0;
-
-    loop {
-        let line_end = text[line_start..]
-            .find('\n')
-            .map_or(text.len(), |offset| line_start + offset);
-
-        if line_start <= effective_end {
-            line_ranges.push(TextRange::new(line_start, line_end));
-        }
-
-        if line_end == text.len() || line_start > effective_end {
+fn list_shift(
+    document: &hanji_core::Document,
+    index: &crate::MarkdownIndex,
+    current: usize,
+    quote: &str,
+    indent: usize,
+    direction: ListIndentDirection,
+) -> usize {
+    if indent == 0 && direction == ListIndentDirection::Decrease {
+        return 0;
+    }
+    for i in (0..current).rev() {
+        if !matches!(
+            index.line_kind(i),
+            Some(crate::MarkdownLine::ListItem { .. })
+        ) {
             break;
         }
-
-        line_start = line_end + 1;
-    }
-
-    line_ranges
-}
-
-fn effective_line_selection_end(text: &str, range: &Range<usize>) -> usize {
-    if range.start == range.end {
-        return range.end;
-    }
-
-    if range.end > 0 && text.as_bytes().get(range.end - 1) == Some(&b'\n') {
-        range.end - 1
-    } else {
-        range.end
-    }
-}
-
-fn indent_edit_for_line(
-    text: &str,
-    line_range: TextRange,
-    direction: ListIndentDirection,
-) -> Option<TextEdit> {
-    let line_source = text.get(line_range.start..line_range.end)?;
-
-    match direction {
-        ListIndentDirection::Increase => Some(TextEdit::insert(
-            line_range.start,
-            " ".repeat(LIST_INDENT_WIDTH),
-        )),
-        ListIndentDirection::Decrease => {
-            let remove_len = list_indent_len(line_source).min(LIST_INDENT_WIDTH);
-            if remove_len == 0 {
-                return None;
-            }
-
-            Some(TextEdit::replace(
-                TextRange::new(line_range.start, line_range.start + remove_len),
-                "",
-            ))
+        let range = document.line_range(i).unwrap();
+        let line = &document.text()[range.start..range.end];
+        if &line[..blockquote_content_start(line).unwrap_or(0)] != quote {
+            break;
         }
+        let body = &line[quote.len()..];
+        let depth = list_indent_len(body);
+        if depth < indent {
+            return match direction {
+                ListIndentDirection::Increase => LIST_INDENT_WIDTH,
+                ListIndentDirection::Decrease => indent - depth,
+            };
+        }
+        if depth == indent && direction == ListIndentDirection::Increase {
+            // Align with the first content column. A checkbox belongs to
+            // the content, so it does not widen the parent marker.
+            let marker = &body[depth..];
+            let digits = marker.bytes().take_while(u8::is_ascii_digit).count();
+            let padding = marker[digits + 1..]
+                .bytes()
+                .take_while(|b| matches!(b, b' ' | b'\t'))
+                .count();
+            return digits + 1 + padding.clamp(1, 4);
+        }
+    }
+    match direction {
+        ListIndentDirection::Increase => LIST_INDENT_WIDTH,
+        ListIndentDirection::Decrease => LIST_INDENT_WIDTH.min(indent),
     }
 }
 
