@@ -46,6 +46,7 @@ use hanji_markdown::{
 };
 use hanji_storage::DocumentSession;
 
+use closing::DocumentAction;
 use editing::{
     MarkerHitMode, bounds_contains_point, document_selection_range,
     drag_distance_exceeds_threshold, extension_points_for_selection, horizontal_target,
@@ -480,14 +481,13 @@ actions!(
     ]
 );
 
-const OPEN_WITHOUT_SAVING_PROMPT_INDEX: usize = 1;
 const OPEN_MARKDOWN_FILE_REQUIRED_MESSAGE: &str = "Only Markdown files can be opened.";
 
 struct Hanji {
     focus_handle: FocusHandle,
     session: DocumentSession,
     search: Option<finder::Search>,
-    closing: bool,
+    pending_prompt: bool,
     persistence: persistence::Persistence,
     marked_range: Option<Range<usize>>,
     last_images: Vec<images::Hitbox>,
@@ -534,7 +534,7 @@ impl Hanji {
             last_edited_at: document_modified_time(session.path()),
             session,
             search: None,
-            closing: false,
+            pending_prompt: false,
             persistence: Default::default(),
             marked_range: None,
             last_images: Vec::new(),
@@ -1025,42 +1025,7 @@ impl Hanji {
     }
 
     fn new_document(&mut self, _: &NewDocument, window: &mut Window, cx: &mut Context<Self>) {
-        self.marked_range = None;
-        self.clear_selection_tracking();
-        self.reset_caret_blink();
-
-        let discard_changes = if self.session.is_dirty() {
-            Some(window.prompt(
-                PromptLevel::Warning,
-                "Create a new document?",
-                Some("Unsaved changes in the current document will be lost."),
-                &[PromptButton::cancel("Cancel"), PromptButton::ok("Create")],
-                cx,
-            ))
-        } else {
-            None
-        };
-
-        cx.spawn_in(window, async move |editor, cx| {
-            if let Some(discard_changes) = discard_changes {
-                let Ok(answer) = discard_changes.await else {
-                    return;
-                };
-
-                if answer != OPEN_WITHOUT_SAVING_PROMPT_INDEX {
-                    return;
-                }
-            }
-
-            editor
-                .update_in(cx, |editor, window, cx| {
-                    editor.replace_session(new_scratch_session(), window, cx);
-                    editor.status_message = None;
-                    cx.notify();
-                })
-                .ok();
-        })
-        .detach();
+        self.confirm_action(DocumentAction::New, window, cx);
     }
 
     fn save(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
@@ -1093,58 +1058,35 @@ impl Hanji {
 
     fn choose_save_path(
         &mut self,
-        close: Option<bool>,
+        action: Option<DocumentAction>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.pending_prompt {
+            return;
+        }
+        self.pending_prompt = true;
         let name = if is_scratch_document_path(self.session.path()) {
             "Untitled.md".to_string()
         } else {
             document_path_label(self.session.path())
         };
-        let initial_directory = self.save_dialog_initial_directory();
-
+        let selection = cx.prompt_for_new_path(&self.save_dialog_initial_directory(), Some(&name));
         cx.spawn_in(window, async move |editor, cx| {
-            let selected_path = match cx
-                .update(|_, app| app.prompt_for_new_path(&initial_directory, Some(&name)))
-            {
-                Ok(selected_path) => selected_path,
-                Err(error) => {
-                    editor
-                        .update_in(cx, |editor, _, cx| {
-                            editor.status_message = Some(format!("Save failed: {error}"));
-                            cx.notify();
-                        })
-                        .ok();
-                    return;
-                }
-            };
-
-            let selected_path = match selected_path.await {
-                Ok(Ok(Some(path))) => path,
-                Ok(Ok(None)) => return,
-                Ok(Err(error)) => {
-                    editor
-                        .update_in(cx, |editor, _, cx| {
-                            editor.status_message = Some(format!("Save failed: {error}"));
-                            cx.notify();
-                        })
-                        .ok();
-                    return;
-                }
-                Err(error) => {
-                    editor
-                        .update_in(cx, |editor, _, cx| {
-                            editor.status_message = Some(format!("Save failed: {error}"));
-                            cx.notify();
-                        })
-                        .ok();
-                    return;
-                }
-            };
-
+            let result = selection.await;
             editor
                 .update_in(cx, |editor, window, cx| {
+                    editor.pending_prompt = false;
+                    let selected_path = match result {
+                        Ok(Ok(Some(path))) => path,
+                        Ok(Ok(None)) => return,
+                        Ok(Err(error)) => {
+                            editor.status_message = Some(format!("Save failed: {error}"));
+                            cx.notify();
+                            return;
+                        }
+                        Err(_) => return,
+                    };
                     let original = selected_path.clone();
                     let mut path = selected_path;
                     if path.extension().is_none() {
@@ -1172,8 +1114,8 @@ impl Hanji {
                             editor.last_edited_at = SystemTime::now();
                             editor.update_file_browser_root_for_session();
                             editor.update_window_title(window);
-                            if let Some(quit) = close {
-                                Self::finish_close(quit, window, cx);
+                            if let Some(action) = action {
+                                editor.finish_action(action, window, cx);
                             }
                         }
                         Err(error) => {
@@ -1247,58 +1189,33 @@ impl Hanji {
             return;
         }
 
-        self.marked_range = None;
-        self.clear_selection_tracking();
-        self.reset_caret_blink();
+        self.confirm_action(DocumentAction::Open(path, source), window, cx);
+    }
 
-        let discard_changes = if self.session.is_dirty() {
-            Some(window.prompt(
-                PromptLevel::Warning,
-                "Open another file?",
-                Some("Unsaved changes in the current document will be lost."),
-                &[PromptButton::cancel("Cancel"), PromptButton::ok("Open")],
-                cx,
-            ))
-        } else {
-            None
-        };
-
-        cx.spawn_in(window, async move |editor, cx| {
-            if let Some(discard_changes) = discard_changes {
-                let Ok(answer) = discard_changes.await else {
-                    return;
-                };
-
-                if answer != OPEN_WITHOUT_SAVING_PROMPT_INDEX {
-                    return;
+    fn open_confirmed_document(
+        &mut self,
+        path: PathBuf,
+        source: OpenSource,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match DocumentSession::open(path) {
+            Ok(session) => {
+                if matches!(source, OpenSource::Picker) {
+                    self.file_browser_root = file_browser_root_for_document(session.path());
+                }
+                self.replace_session(session, window, cx);
+                match source {
+                    OpenSource::Picker => self.show_file_browser(window, cx),
+                    OpenSource::Link(fragment) => self.jump_to_fragment(&fragment, window, cx),
+                    OpenSource::Sidebar => {}
                 }
             }
-
-            let opened_session = DocumentSession::open(path);
-            editor
-                .update_in(cx, |editor, window, cx| match opened_session {
-                    Ok(session) => {
-                        if matches!(source, OpenSource::Picker) {
-                            editor.file_browser_root =
-                                file_browser_root_for_document(session.path());
-                        }
-                        editor.replace_session(session, window, cx);
-                        match source {
-                            OpenSource::Picker => editor.show_file_browser(window, cx),
-                            OpenSource::Link(fragment) => {
-                                editor.jump_to_fragment(&fragment, window, cx)
-                            }
-                            OpenSource::Sidebar => {}
-                        }
-                    }
-                    Err(error) => {
-                        editor.status_message = Some(format!("Open failed: {error}"));
-                        cx.notify();
-                    }
-                })
-                .ok();
-        })
-        .detach();
+            Err(error) => {
+                self.status_message = Some(format!("Open failed: {error}"));
+                cx.notify();
+            }
+        }
     }
 
     fn show_file_browser(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -1317,6 +1234,9 @@ impl Hanji {
 
     fn update_file_browser_root_for_session(&mut self) {
         let path = self.session.path();
+        if is_scratch_document_path(path) {
+            return;
+        }
         let preserves_root = self
             .file_browser_root
             .as_ref()

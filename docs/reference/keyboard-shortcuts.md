@@ -17,6 +17,8 @@ The desktop app binds these shortcuts in [`main.rs`](../../apps/hanji/src/main.r
 
 **Open** accepts a Markdown file or a folder. Choosing a file opens it and shows its parent folder in **Files**. Choosing a folder updates the list and leaves the current document open.
 
+**New** keeps the current folder and uses it as the initial save location. If a new or opened document would replace unsaved work, choose **Save**, **Cancel**, or **Discard**.
+
 The File menu also offers **Toggle Auto Save** and **Reload from Disk…**. Auto Save starts off in each window and saves existing files after two idle seconds. Unsaved drafts are checkpointed separately for recovery on the next launch.
 
 ## Find and Replace

@@ -30,7 +30,7 @@ Opening reads the complete UTF-8 Markdown file into a new editor and establishes
 
 Before a normal save the session compares the disk bytes with its baseline. Changes, deletion, or unexpected creation block the write. Save As allows a separate copy or a replacement explicitly confirmed in the native dialog. The comparison does not lock out concurrent writers during the subsequent atomic write.
 
-Closing a dirty window or quitting from the app prompts for Save, Cancel, or Discard. Cancellation and save errors keep the document open.
+Creating or opening a document, closing a window, and quitting all use the same Save, Cancel, or Discard prompt for unsaved changes. Save resumes the requested action only after a successful write, including when an untitled draft needs a destination. Cancellation and save errors keep the document open. Selecting a folder leaves the active document untouched.
 
 Saving performs these steps.
 

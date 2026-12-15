@@ -79,11 +79,93 @@ fn canceling_close_and_quit_keeps_unsaved_changes(cx: &mut TestAppContext) {
         cx.simulate_prompt_answer("Cancel");
         cx.run_until_parked();
         view.update(cx, |view, _| {
-            assert!(!view.closing);
+            assert!(!view.pending_prompt);
             assert!(view.session.is_dirty());
             assert_eq!(view.session.editor().source(), "notes");
         });
     }
+}
+
+fn browser_folder(name: &str) -> PathBuf {
+    let root = env::temp_dir().join(format!("hanji-{name}-{}", process::id()));
+    std::fs::create_dir(&root).unwrap();
+    for name in ["alpha.md", "beta.md", "other.md"] {
+        std::fs::write(root.join(name), name).unwrap();
+    }
+    root
+}
+
+fn pick(view: &Entity<Hanji>, cx: &mut VisualTestContext, path: &Path) {
+    view.update_in(cx, |editor, window, cx| {
+        editor.open_local_document(path.to_owned(), OpenSource::Picker, window, cx);
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn new_document_keeps_the_folder_and_save_resumes_the_requested_open(cx: &mut TestAppContext) {
+    let root = browser_folder("save-then-open");
+    let (view, cx) = editor_window(cx, "");
+    pick(&view, cx, &root.join("alpha.md"));
+    cx.simulate_keystrokes("cmd-n");
+    view.update(cx, |editor, _| {
+        assert_eq!(editor.file_browser_root.as_ref(), Some(&root));
+        assert_eq!(editor.file_browser_files.len(), 3);
+        assert!(editor.session.editor().is_empty());
+    });
+    cx.simulate_input("unsaved");
+    let target = root.join("beta.md");
+    let saved = root.join("notes.md");
+    for cancel in [true, false] {
+        pick(&view, cx, &target);
+        cx.simulate_prompt_answer("Save");
+        cx.run_until_parked();
+        cx.simulate_new_path_selection(|dir| {
+            assert_eq!(dir, root);
+            (!cancel).then(|| saved.clone())
+        });
+        cx.run_until_parked();
+        view.update(cx, |editor, _| {
+            assert!(!editor.pending_prompt);
+            if cancel {
+                assert!(editor.session.is_dirty());
+                assert_eq!(editor.session.editor().source(), "unsaved");
+            } else {
+                assert_eq!(editor.session.path(), target);
+                assert!(!editor.session.is_dirty());
+                assert_eq!(editor.file_browser_files.len(), 4);
+                assert_eq!(std::fs::read_to_string(&saved).unwrap(), "unsaved");
+            }
+        });
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn new_document_waits_for_a_successful_save_or_explicit_discard(cx: &mut TestAppContext) {
+    let root = browser_folder("new-on-conflict");
+    let path = root.join("alpha.md");
+    let (view, cx) = editor_window(cx, "");
+    pick(&view, cx, &path);
+    cx.simulate_input("edit ");
+    std::fs::write(&path, "external").unwrap();
+    for answer in ["Cancel", "Save", "Discard"] {
+        cx.simulate_keystrokes("cmd-n");
+        cx.simulate_prompt_answer(answer);
+        cx.run_until_parked();
+        view.update(cx, |editor, _| {
+            assert_eq!(editor.file_browser_root.as_ref(), Some(&root));
+            if answer == "Discard" {
+                assert!(editor.session.editor().is_empty());
+            } else {
+                assert_eq!(editor.session.path(), path);
+                assert_eq!(editor.session.editor().source(), "edit alpha.md");
+                assert!(editor.session.is_dirty());
+            }
+        });
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "external");
+    }
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[gpui::test]
@@ -245,7 +327,7 @@ fn picker_shows_the_parent_folder_only_after_opening_the_file(cx: &mut TestAppCo
         .advance_clock(Duration::from_millis(FILE_BROWSER_ANIMATION_DURATION_MS));
     cx.simulate_keystrokes("cmd-shift-e");
     choose(&path, cx);
-    cx.simulate_prompt_answer("Open");
+    cx.simulate_prompt_answer("Discard");
     cx.run_until_parked();
     view.update(cx, |editor, _| {
         assert!(editor.file_browser_visible);

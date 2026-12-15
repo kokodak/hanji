@@ -143,7 +143,7 @@ impl Hanji {
     }
 
     pub(super) fn poll_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.session.on_disk() || self.closing {
+        if !self.session.on_disk() || self.pending_prompt {
             return;
         }
         let stamp = std::fs::metadata(self.session.path())
