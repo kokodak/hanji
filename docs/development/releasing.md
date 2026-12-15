@@ -31,10 +31,11 @@ Run the same checks the release workflow runs:
 ```sh
 make test
 make check-app
-make package-macos VERSION=0.1.0
+make check-licenses
+make package-macos
 ```
 
-The package command writes these files:
+For example, an Apple Silicon build of version 0.1.0 produces the following files.
 
 ```text
 dist/Hanji-0.1.0-macos-arm64.dmg
@@ -42,6 +43,38 @@ dist/Hanji-0.1.0-macos-arm64.dmg.sha256
 ```
 
 The architecture suffix follows the build machine. Apple Silicon builds use `macos-arm64`; Intel builds use `macos-x86_64`.
+
+## Distribution Licenses
+
+Run `make check-licenses` on macOS to test the collector and preview
+`target/licenses/THIRD-PARTY-NOTICES.txt`. The [generator](../../scripts/licenses/generate.py)
+uses Python 3, Cargo and the locked dependency graph for the host architecture.
+It follows normal dependencies of the desktop app, including procedural macros.
+This conservative inventory can include packages that the linker removes.
+Cargo may fetch missing packages. Once cached, the check also works with
+`CARGO_NET_OFFLINE=true`.
+
+`make package-macos` generates a fresh copy for the binary's architecture.
+Before signing, it installs the repository's [LICENSE](../../LICENSE) and
+`THIRD-PARTY-NOTICES.txt` in `Hanji.app/Contents/Resources`. It mounts the
+finished DMG read-only, verifies the signature and compares both files with
+their originals before writing the checksum. In Finder, choose **Show Package
+Contents** on the installed app to read them.
+
+When dependencies change, review the selected terms, attribution and source
+links. The collector checks for recognizable license text and preserves upstream
+notices. It cannot assess every source header, generated file or bundled asset.
+
+- If an archive omits its terms, check the upstream revision and add a
+  [version-specific supplement](../../scripts/licenses/supplements.py). Preserve
+  project-specific credits and any additional terms. The shared texts include
+  [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0.txt),
+  [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/legalcode.txt)
+  and the [MIT permission and disclaimer](https://opensource.org/license/mit).
+- For MPL-covered code, verify that the linked archive contains the exact
+  distributed source. The current notice points to unmodified `option-ext`.
+  Supply matching source and update the notice if using a modified version.
+- Review assets and code added outside the Cargo dependency graph separately.
 
 ## GitHub Release
 
@@ -57,7 +90,7 @@ Pushing a `v*.*.*` tag starts `.github/workflows/release.yml`. The workflow:
 - checks out the tag,
 - validates that the tag version matches `Cargo.toml`,
 - runs Rust tests and the GPUI app check,
-- builds a macOS DMG,
+- builds a macOS DMG and checks its signature and license files,
 - writes a SHA-256 checksum file,
 - uploads the DMG, checksum, and `release-notes.md` as a workflow artifact.
 

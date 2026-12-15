@@ -86,7 +86,10 @@ jobs:
       - name: Check GPUI app
         run: make check-app
 
-      - name: Package macOS DMG
+      - name: Test license collection
+        run: python3 -B -m unittest discover -s scripts/licenses -v
+
+      - name: Package macOS DMG and verify bundled licenses
         run: make package-macos VERSION="${{ steps.release.outputs.version }}"
 
       - name: Prepare release notes

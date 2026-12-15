@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog], and this project follows [Semantic Ve
 
 ## [Unreleased]
 
+### Fixed
+
+- macOS packages now include Hanji's license and third-party notices in the app bundle.
+
 ## [0.2.0] - 2026-12-14
 
 ### Added
