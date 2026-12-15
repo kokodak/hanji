@@ -358,10 +358,18 @@ impl Editor {
     }
 
     fn format(&mut self, command: MarkdownCommand) -> Result<(), Error> {
-        let index = self
-            .projection_cache
-            .get_or_init(|| MarkdownIndex::new(&self.document, false));
-        index.execute_command(&mut self.document, command)?;
+        let plan = self
+            .markdown_index()
+            .plan_command(&self.document, command)?;
+        match plan {
+            hanji_markdown::MarkdownCommandPlan::Ignore => {}
+            hanji_markdown::MarkdownCommandPlan::Select(selection) => {
+                self.document.set_selection(selection)?
+            }
+            hanji_markdown::MarkdownCommandPlan::Edit(transaction) => {
+                self.apply_transaction(transaction)?
+            }
+        }
         Ok(())
     }
 
@@ -756,14 +764,8 @@ impl Editor {
         }
     }
 
-    fn update_since(&mut self, before: State) -> Update {
+    fn update_since(&self, before: State) -> Update {
         let text_changed = self.document.text_revision() != before.revision;
-        if text_changed {
-            self.source_cache.take();
-        }
-        if let Some(index) = self.projection_cache.get_mut() {
-            index.update(&self.document);
-        }
         Update::new(
             text_changed,
             self.selection != before.selection,
@@ -816,6 +818,26 @@ mod tests {
             assert_eq!(editor.source(), before);
             check(&editor);
         }
+    }
+
+    #[test]
+    fn formatting_one_selection_reuses_the_live_buffer() {
+        let mut text = String::with_capacity(1024);
+        text.push_str("title\nsample");
+        let mut editor = Editor::new(text);
+        let storage = editor.source().as_ptr();
+        editor.set_selection(TextSelection::new(6, 12)).unwrap();
+        for command in [
+            Command::ToggleStrong,
+            Command::ToggleStrong,
+            Command::InsertLink,
+        ] {
+            editor.cached_projection();
+            editor.execute(command).unwrap();
+            assert_eq!(editor.source().as_ptr(), storage);
+            assert_eq!(editor.cached_projection(), &editor.projection());
+        }
+        assert!(editor.source().starts_with("title\n[sample]("));
     }
 
     #[test]

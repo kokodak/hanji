@@ -59,7 +59,7 @@ sequenceDiagram
 
 Commands describe intent, not keys. A keyboard shortcut, menu item, or future browser toolbar sends the same `Command`.
 
-The editor either delegates a syntax-agnostic operation to `hanji-core`, asks `hanji-markdown` to plan a syntax-aware edit, or coordinates both. Undo and redo are commands so history changes use the same observable outcome path.
+The editor either delegates a syntax-agnostic operation to `hanji-core`, asks `hanji-markdown` to plan a syntax-aware edit, or coordinates both. Formatting and link commands first produce an owned plan for a text transaction, a selection change or no action. For a text change the editor releases borrowed projections before applying the transaction and [repairs the block index](rendering.md#changes-to-the-source) afterwards. Undo and redo use the same path.
 
 ## Update Semantics
 

@@ -26,8 +26,30 @@ pub fn execute_markdown_command(
     document: &mut Document,
     command: MarkdownCommand,
 ) -> Result<bool, MarkdownCommandError> {
-    let index = MarkdownIndex::new(document, false);
-    index.apply_command(document, command)
+    let plan = MarkdownIndex::new(document, false).plan_command(document, command)?;
+    plan.apply(document)
+}
+
+/// The owned result of inspecting a selection. Apply it to the unchanged
+/// document after releasing any projections that borrow its text.
+#[derive(Debug, PartialEq, Eq)]
+pub enum MarkdownCommandPlan {
+    Ignore,
+    Select(Selection),
+    Edit(Transaction),
+}
+
+impl MarkdownCommandPlan {
+    fn apply(self, document: &mut Document) -> Result<bool, MarkdownCommandError> {
+        match self {
+            Self::Ignore => return Ok(false),
+            Self::Select(selection) => document.set_selection(selection)?,
+            Self::Edit(transaction) => {
+                document.apply(transaction)?;
+            }
+        }
+        Ok(true)
+    }
 }
 
 impl MarkdownIndex {
@@ -36,18 +58,17 @@ impl MarkdownIndex {
         document: &mut Document,
         command: MarkdownCommand,
     ) -> Result<bool, MarkdownCommandError> {
-        if self.matches_markdown(document) {
-            self.apply_command(document, command)
-        } else {
-            execute_markdown_command(document, command)
-        }
+        self.plan_command(document, command)?.apply(document)
     }
 
-    fn apply_command(
+    pub fn plan_command(
         &self,
-        document: &mut Document,
+        document: &Document,
         command: MarkdownCommand,
-    ) -> Result<bool, MarkdownCommandError> {
+    ) -> Result<MarkdownCommandPlan, MarkdownCommandError> {
+        if !self.matches_markdown(document) {
+            return Self::new(document, false).plan_command(document, command);
+        }
         match command {
             MarkdownCommand::ToggleStrong => toggle_delimited(document, "**", self),
             MarkdownCommand::ToggleEmphasis => toggle_delimited(document, "*", self),
@@ -74,102 +95,88 @@ pub fn insert_link(document: &mut Document) -> Result<bool, MarkdownCommandError
 }
 
 fn insert_link_at_selection(
-    document: &mut Document,
+    document: &Document,
     index: &MarkdownIndex,
-) -> Result<bool, MarkdownCommandError> {
+) -> Result<MarkdownCommandPlan, MarkdownCommandError> {
     let range = single_selection_range(document)?;
-
     if let Some(destination) = existing_link_destination_range(index, range) {
-        document.set_selection(Selection::single(destination))?;
-        return Ok(true);
+        return Ok(MarkdownCommandPlan::Select(Selection::single(destination)));
     }
-
     if range.is_empty() {
-        document.apply(
+        return Ok(MarkdownCommandPlan::Edit(
             Transaction::replace(range, "[](https://)")
                 .with_selection_after(Selection::caret(range.start + 1)),
-        )?;
-        return Ok(true);
+        ));
     }
-
     let Some((replacement, selection_after)) = link_replacement(document.text(), range) else {
-        return Ok(false);
+        return Ok(MarkdownCommandPlan::Ignore);
     };
-    document.apply(Transaction::new(
-        vec![TextEdit::replace(range, replacement)],
-        Some(Selection::single(selection_after)),
-    ))?;
-
-    Ok(true)
+    Ok(MarkdownCommandPlan::Edit(
+        Transaction::replace(range, replacement)
+            .with_selection_after(Selection::single(selection_after)),
+    ))
 }
 
 fn toggle_delimited(
-    document: &mut Document,
+    document: &Document,
     marker: &'static str,
     index: &MarkdownIndex,
-) -> Result<bool, MarkdownCommandError> {
+) -> Result<MarkdownCommandPlan, MarkdownCommandError> {
     let range = single_selection_range(document)?;
-
     if range.is_empty() {
         let pos = range.start;
         let before = &document.text()[..pos];
         let after = &document.text()[pos..];
         if before.ends_with(marker) && after.starts_with(marker) {
-            document.apply(
+            return Ok(MarkdownCommandPlan::Edit(
                 Transaction::replace(TextRange::new(pos - marker.len(), pos + marker.len()), "")
                     .with_selection_after(Selection::caret(pos - marker.len())),
-            )?;
-        } else if after.starts_with(marker)
-            && before.rsplit('\n').next().unwrap_or("").contains(marker)
-        {
-            document.set_selection(Selection::caret(pos + marker.len()))?;
-        } else {
-            document.apply(
-                Transaction::replace(range, marker.repeat(2))
-                    .with_selection_after(Selection::caret(pos + marker.len())),
-            )?;
+            ));
         }
-        return Ok(true);
+        if after.starts_with(marker) && before.rsplit('\n').next().unwrap_or("").contains(marker) {
+            return Ok(MarkdownCommandPlan::Select(Selection::caret(
+                pos + marker.len(),
+            )));
+        }
+        return Ok(MarkdownCommandPlan::Edit(
+            Transaction::replace(range, marker.repeat(2))
+                .with_selection_after(Selection::caret(pos + marker.len())),
+        ));
     }
     if document.text()[range.start..range.end].contains('\n') {
         return format_lines(document, range, marker, index);
     }
 
-    if let Some(toggle) = marker_toggle(document, range, marker, index) {
+    let transaction = if let Some(toggle) = marker_toggle(document, range, marker, index) {
         let start = toggle.outer.start + toggle.marker.len();
         let selected = TextRange::new(start, start + toggle.inner.len());
-        document.apply(
-            Transaction::replace(toggle.outer, toggle.replacement(document))
-                .with_selection_after(Selection::single(selected)),
-        )?;
+        Transaction::replace(toggle.outer, toggle.replacement(document))
+            .with_selection_after(Selection::single(selected))
     } else {
         let Some((replacement, selection_after)) =
             wrapped_selection_replacement(document.text(), range, marker)
         else {
-            return Ok(false);
+            return Ok(MarkdownCommandPlan::Ignore);
         };
-        document.apply(Transaction::new(
-            vec![TextEdit::replace(range, replacement)],
-            Some(Selection::single(selection_after)),
-        ))?;
-    }
-
-    Ok(true)
+        Transaction::replace(range, replacement)
+            .with_selection_after(Selection::single(selection_after))
+    };
+    Ok(MarkdownCommandPlan::Edit(transaction))
 }
 
 fn format_lines(
-    document: &mut Document,
+    document: &Document,
     selection: TextRange,
     marker: &str,
     index: &MarkdownIndex,
-) -> Result<bool, MarkdownCommandError> {
+) -> Result<MarkdownCommandPlan, MarkdownCommandError> {
     let mut targets = Vec::new();
     for range in index.formatting_ranges(selection)? {
         let toggle = marker_toggle(document, range, marker, index);
         targets.push((range, toggle));
     }
     if targets.is_empty() {
-        return Ok(false);
+        return Ok(MarkdownCommandPlan::Ignore);
     }
     let remove = targets
         .iter()
@@ -190,11 +197,10 @@ fn format_lines(
         end = end - range.len() + replacement.len();
         edits.push(TextEdit::replace(range, replacement));
     }
-    document.apply(Transaction::new(
+    Ok(MarkdownCommandPlan::Edit(Transaction::new(
         edits,
         Some(Selection::single(TextRange::new(selection.start, end))),
-    ))?;
-    Ok(true)
+    )))
 }
 
 fn wrapped_selection_replacement(

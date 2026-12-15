@@ -12,8 +12,8 @@ mod table_edit;
 pub use table_edit::{TableAction, TableChange, table_edit};
 
 pub use command::{
-    MarkdownCommand, MarkdownCommandError, execute_markdown_command, insert_link, toggle_code,
-    toggle_emphasis, toggle_strong,
+    MarkdownCommand, MarkdownCommandError, MarkdownCommandPlan, execute_markdown_command,
+    insert_link, toggle_code, toggle_emphasis, toggle_strong,
 };
 pub use editing::{
     ListIndentDirection, TABLE_LINE_BREAK_SOURCE, block_prefix_before,
