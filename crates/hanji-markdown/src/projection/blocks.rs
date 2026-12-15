@@ -180,8 +180,19 @@ pub(super) fn repair(
     index: &mut BlockIndex,
     document: &Document,
 ) -> Range<usize> {
-    let n = document.line_count();
     let (prefix, suffix) = unchanged_edges(previous, document);
+    repair_span(index, document, prefix..index.rows.len() - suffix)
+}
+
+/// The range is expressed in rows of the old index, before any shifts.
+pub(super) fn repair_span(
+    index: &mut BlockIndex,
+    document: &Document,
+    changed: Range<usize>,
+) -> Range<usize> {
+    let n = document.line_count();
+    let prefix = changed.start;
+    let suffix = index.rows.len() - changed.end;
     let lookbehind = prefix.saturating_sub(1);
     let start = lookbehind - index.rows[lookbehind].offset;
     let mut replacement = BlockIndex::default();

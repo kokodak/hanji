@@ -234,11 +234,9 @@ impl Editor {
                 .set_selection(Selection::single(selection_after.range()))?;
             join
         } else {
-            self.document.apply_grouped(
-                Transaction::replace(range, text)
-                    .with_selection_after(Selection::single(selection_after.range())),
-                join,
-            )?
+            let transaction = Transaction::replace(range, text)
+                .with_selection_after(Selection::single(selection_after.range()));
+            self.edit_document(|doc| doc.apply_grouped(transaction, join))?
         };
         self.selection = selection_after;
         if has_group {
@@ -277,19 +275,18 @@ impl Editor {
         };
         match command {
             Command::DeleteBackward if self.source_mode => {
-                self.document.execute(CoreCommand::DeleteBackward)?;
+                self.execute_core(CoreCommand::DeleteBackward)?;
             }
             Command::DeleteForward if self.source_mode => {
-                self.document.execute(CoreCommand::DeleteForward)?;
+                self.execute_core(CoreCommand::DeleteForward)?;
             }
             Command::InsertNewline if self.source_mode => {
-                self.document
-                    .execute(CoreCommand::insert_text(hanji_core::line_ending(
-                        self.source(),
-                    )))?;
+                self.execute_core(CoreCommand::insert_text(hanji_core::line_ending(
+                    self.source(),
+                )))?;
             }
             Command::Indent if self.source_mode && self.selection.range().is_empty() => {
-                self.document.execute(CoreCommand::insert_text("\t"))?;
+                self.execute_core(CoreCommand::insert_text("\t"))?;
             }
             Command::Indent | Command::Outdent if self.source_mode => {}
             Command::DeleteBackward => self.delete_backward()?,
@@ -325,10 +322,10 @@ impl Editor {
             }
             Command::ToggleTaskAt(offset) => self.toggle_task_at(offset)?,
             Command::Undo => {
-                self.document.undo();
+                self.edit_document(Document::undo);
             }
             Command::Redo => {
-                self.document.redo();
+                self.edit_document(Document::redo);
             }
         }
 
@@ -348,15 +345,11 @@ impl Editor {
                     }
                     _ => None,
                 };
-                // The list planner needs the rows after the first structural edit.
-                if let Some(index) = self.projection_cache.get_mut() {
-                    index.update(&self.document);
-                }
                 if let Some(update) = self
                     .markdown_index()
                     .renumber_list(self.document.selection().primary(), first)
                 {
-                    self.document.apply_grouped(update, true)?;
+                    self.edit_document(|doc| doc.apply_grouped(update, true))?;
                 }
             }
         }
@@ -544,7 +537,7 @@ impl Editor {
             return Ok(());
         }
 
-        self.document.execute(CoreCommand::DeleteBackward)?;
+        self.execute_core(CoreCommand::DeleteBackward)?;
         Ok(())
     }
 
@@ -565,7 +558,7 @@ impl Editor {
             return Ok(());
         }
 
-        self.document.execute(CoreCommand::DeleteWordBackward)?;
+        self.execute_core(CoreCommand::DeleteWordBackward)?;
         Ok(())
     }
 
@@ -581,7 +574,7 @@ impl Editor {
             return Ok(());
         }
 
-        self.document.execute(CoreCommand::DeleteLineBackward)?;
+        self.execute_core(CoreCommand::DeleteLineBackward)?;
         Ok(())
     }
 
@@ -601,7 +594,7 @@ impl Editor {
             return Ok(());
         }
 
-        self.document.execute(CoreCommand::DeleteForward)?;
+        self.execute_core(CoreCommand::DeleteForward)?;
         Ok(())
     }
 
@@ -685,8 +678,7 @@ impl Editor {
         };
         let selection_after =
             Selection::single(TextRange::new(selection_after.start, selection_after.end));
-        self.document
-            .apply(Transaction::new(edits, Some(selection_after)))?;
+        self.apply_transaction(Transaction::new(edits, Some(selection_after)))?;
         Ok(())
     }
 
@@ -707,7 +699,7 @@ impl Editor {
             _ => return Err(Error::Internal),
         };
         let selection_after = self.document.selection().clone();
-        self.document.apply(Transaction::new(
+        self.apply_transaction(Transaction::new(
             vec![TextEdit::replace(
                 TextRange::new(state_range.start, state_range.end),
                 replacement,
@@ -724,11 +716,31 @@ impl Editor {
         selection_after: std::ops::Range<usize>,
     ) -> Result<(), Error> {
         let selection = TextSelection::new(selection_after.start, selection_after.end);
-        self.document.apply(
+        self.apply_transaction(
             Transaction::replace(TextRange::new(range.start, range.end), replacement)
                 .with_selection_after(Selection::single(selection.range())),
         )?;
         self.selection = selection;
+        Ok(())
+    }
+
+    fn edit_document<R>(&mut self, edit: impl FnOnce(&mut Document) -> R) -> R {
+        self.source_cache.take();
+        let Some(index) = self.projection_cache.take() else {
+            return edit(&mut self.document);
+        };
+        let (index, result) = index.edit(&mut self.document, edit);
+        self.projection_cache = index.into();
+        result
+    }
+
+    fn apply_transaction(&mut self, transaction: Transaction) -> Result<(), Error> {
+        self.edit_document(|doc| doc.apply(transaction))?;
+        Ok(())
+    }
+
+    fn execute_core(&mut self, command: CoreCommand) -> Result<(), Error> {
+        self.edit_document(|doc| doc.execute(command))?;
         Ok(())
     }
 
@@ -769,6 +781,42 @@ struct State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn warm_projections_release_the_buffer_for_input_and_history() {
+        for source_mode in [false, true] {
+            let mut text = String::with_capacity(32_768);
+            text.push_str(&"**text**\n".repeat(512));
+            let mut editor = Editor::new(text);
+            editor.set_source_mode(source_mode);
+            editor.set_selection(TextSelection::caret(9 * 256)).unwrap();
+            let storage = editor.source().as_ptr();
+            let check = |editor: &Editor| {
+                assert_eq!(editor.source().as_ptr(), storage);
+                assert_eq!(editor.cached_projection(), &editor.projection());
+            };
+            check(&editor);
+            editor.replace_text(TextInput::typing("a")).unwrap();
+            check(&editor);
+            editor.replace_text(TextInput::typing("b")).unwrap();
+            check(&editor);
+            for command in [
+                Command::DeleteBackward,
+                Command::InsertNewline,
+                Command::Undo,
+                Command::Redo,
+            ] {
+                editor.execute(command).unwrap();
+                check(&editor);
+            }
+            let before = editor.source().to_owned();
+            let invalid =
+                TextInput::literal("x").selecting_after(TextSelection::caret(editor.len() + 2));
+            assert_eq!(editor.replace_text(invalid), Err(Error::InvalidRange));
+            assert_eq!(editor.source(), before);
+            check(&editor);
+        }
+    }
 
     #[test]
     fn indexed_rows_follow_shifted_offsets_references_undo_and_source_mode() {

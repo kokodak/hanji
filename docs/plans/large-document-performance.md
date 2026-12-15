@@ -13,7 +13,7 @@ The currently implemented pipeline and cache boundary are documented in [Project
 ## Remaining Risks
 
 - Adjacent edits repair affected blocks in place. Skipped revisions can still require a full source comparison. Long unclosed fences and comments can force parsing through the end of the document.
-- An edit still copies the current text and line starts. A history entry spanning distant edits can retain a large unchanged region.
+- Single edits can still move the trailing bytes and shift line offsets. Retained snapshots, batch transactions and changes extending outside an active undo group can require a full copy. A history entry spanning distant edits can retain a large unchanged region.
 - Changing the line count can move the remaining block rows and shift later heading, image, and definition positions. Each new snapshot rebuilds borrowed reference targets and allocates a directory of cache pages.
 - Prefix sums may need updates for every following row when a measured height changes.
 - A single long source line has to be shaped as a unit.
@@ -117,11 +117,11 @@ This matters after viewport rendering because `last_lines` will no longer repres
 
 [Undo and redo](../design/editor-core.md#history) now store one reversible source range per group. A single insertion retains no text in undo history. The redo entry saves the inserted bytes when undo removes them.
 
-Single edits build a new snapshot by copying the prefix, replacement, and suffix to their final positions in one allocation. Measure the remaining copy cost during editing and replay with a live projection snapshot. Consider separate ranges for sparse transactions if profiling shows substantial retained text.
+Single edits reuse uniquely owned storage after the projection releases its borrowed data. Measure the remaining cost of moving the suffix, especially for edits near the beginning of large documents. Consider separate ranges for sparse transactions if profiling shows substantial retained text.
 
 ### 8. Make Line Index Updates Incremental
 
-Single edits replace affected line starts and adjust following offsets by the byte-length delta. Multi-edit transactions still rebuild the line index. Measure the cost of copying and shifting line starts before introducing a different storage structure.
+Single edits replace affected line starts and adjust following offsets by the byte-length delta. Multi-edit transactions still rebuild the line index. Measure the cost of shifting line starts before introducing a different storage structure.
 
 ### 9. Keep Paste Responsive
 

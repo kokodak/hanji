@@ -151,6 +151,31 @@ impl MarkdownIndex {
         self.blocks().is_some() && self.snapshot.borrow_owner().same_text(document)
     }
 
+    /// Release borrowed lines and the source snapshot before mutating the
+    /// document. Only owned block metadata can survive an in-place edit.
+    pub fn edit<R>(
+        mut self,
+        document: &mut Document,
+        edit: impl FnOnce(&mut Document) -> R,
+    ) -> (Self, R) {
+        let revision = self.snapshot.borrow_owner().text_revision();
+        let blocks = self
+            .snapshot
+            .with_dependent_mut(|_, cache| cache.index.blocks.take());
+        drop(self);
+        let result = edit(document);
+        let blocks = blocks.map(|mut blocks| {
+            if document.text_revision() != revision {
+                let Some(changed) = document.changed_lines_since_revision(&revision) else {
+                    return blocks::index(document);
+                };
+                blocks::repair_span(&mut blocks, document, changed);
+            }
+            blocks
+        });
+        (Self::from_blocks(document, blocks), result)
+    }
+
     /// Reuse unchanged block metadata. Borrowed inline results and reference
     /// destinations always come from the new snapshot, even for shifted rows.
     pub fn update(&mut self, document: &Document) {
@@ -341,6 +366,30 @@ mod tests {
                 .filter(|cell| cell.get().is_some())
                 .count()
         })
+    }
+
+    #[test]
+    fn detached_blocks_require_the_correct_revision_and_rebind_borrowed_targets() {
+        use hanji_core::Transaction;
+        let mut doc = Document::new("# title\n![x][id]\n[id]: old.png\n");
+        let index = MarkdownIndex::new(&doc, false);
+        assert_eq!(index.complete(), &project_document(&doc));
+        let (index, result) = index.edit(&mut doc, |doc| {
+            doc.apply(Transaction::replace(TextRange::new(23, 26), "new"))
+        });
+        result.unwrap();
+        assert!(doc.text().contains("new.png"));
+        assert_eq!(index.complete(), &project_document(&doc));
+
+        let (index, _) = index.edit(&mut doc, |doc| {
+            doc.apply(Transaction::insert(0, "<!--\n")).unwrap();
+            doc.apply(Transaction::insert(doc.len(), "-->\n# end"))
+                .unwrap();
+        });
+        assert_eq!(index.complete(), &project_document(&doc));
+        let mut other = Document::new("one\n| A |\n|---|\n");
+        let (index, _) = index.edit(&mut other, |doc| doc.undo());
+        assert_eq!(index.complete(), &project_document(&other));
     }
 
     #[test]
