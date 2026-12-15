@@ -120,6 +120,24 @@ impl TextBuffer {
         Ok(nearest_grapheme_offset(&self.text, offset))
     }
 
+    pub(crate) fn edited(&self, edits: &[TextEdit]) -> Result<Self, EditError> {
+        let [edit] = edits else {
+            let mut next = self.clone();
+            next.apply_edits(edits)?;
+            return Ok(next);
+        };
+
+        self.validate_range(edit.range)?;
+        // Copy each side straight to its final position in the new snapshot.
+        let mut text = String::with_capacity(self.len() - edit.range.len() + edit.text.len());
+        text.push_str(&self.text[..edit.range.start]);
+        text.push_str(&edit.text);
+        text.push_str(&self.text[edit.range.end..]);
+        let mut line_index = self.line_index.clone();
+        line_index.replace(edit);
+        Ok(Self { text, line_index })
+    }
+
     pub fn apply_edits(&mut self, edits: &[TextEdit]) -> Result<(), EditError> {
         validate_edits(&self.text, edits)?;
 
@@ -482,10 +500,11 @@ mod tests {
             for end in start..=source.len() {
                 for value in ["", "x", "\n", "ab\r\n\n"] {
                     let mut text = TextBuffer::new(source);
-                    if text
-                        .apply_edits(&[TextEdit::replace(TextRange::new(start, end), value)])
-                        .is_ok()
-                    {
+                    let edits = [TextEdit::replace(TextRange::new(start, end), value)];
+                    let snapshot = text.edited(&edits);
+                    let result = text.apply_edits(&edits);
+                    assert_eq!(snapshot.as_ref(), result.as_ref().map(|_| &text));
+                    if result.is_ok() {
                         assert_eq!(text, TextBuffer::new(text.as_str()));
                     }
                 }

@@ -123,9 +123,7 @@ impl Document {
         join: bool,
     ) -> Result<bool, EditError> {
         let (edits, selection_after) = transaction.into_parts();
-        let mut after_text = self.buffer.clone();
-
-        Arc::make_mut(&mut after_text).apply_edits(&edits)?;
+        let after_text = Arc::new(self.buffer.edited(&edits)?);
 
         let selection_after = selection_after.unwrap_or_else(|| self.selection.clone());
         selection_after.validate_for_buffer(&after_text)?;

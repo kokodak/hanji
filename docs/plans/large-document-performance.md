@@ -116,7 +116,7 @@ This matters after viewport rendering because `last_lines` will no longer repres
 
 [Undo and redo](../design/editor-core.md#history) now store one reversible source range per group. A single insertion retains no text in undo history. The redo entry saves the inserted bytes when undo removes them.
 
-Measure the temporary buffer copy during editing and replay with a live projection snapshot. Consider separate ranges for sparse transactions if profiling shows substantial retained text.
+Single edits build a new snapshot by copying the prefix, replacement, and suffix to their final positions in one allocation. Measure the remaining copy cost during editing and replay with a live projection snapshot. Consider separate ranges for sparse transactions if profiling shows substantial retained text.
 
 ### 8. Make Line Index Updates Incremental
 
