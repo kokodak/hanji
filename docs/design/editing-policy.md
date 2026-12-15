@@ -61,7 +61,9 @@ Generated newlines follow the first line ending in the document (LF or CRLF), de
 
 Inline formatting stays on one source line. For a multiline selection, both shortcuts and typed inline markers target the nonempty selected content of each eligible line. Block prefixes, surrounding whitespace, and line endings stay outside the wrappers. Literal blocks, reference definitions, rules, and tables are skipped. The resulting multiline selection includes the wrappers so a second typed star can extend each pair. Explicit fence input still wraps the whole selection.
 
-Formatting commands carry stronger semantic intent than raw delimiter typing. They may replace an equivalent recognized wrapper while preserving other syntax. Bold and italic toggle independently on an exact projected span, including combined triple markers. The link command wraps selected single-line source with a placeholder destination; inside an existing link it selects the destination without changing source.
+Formatting commands carry stronger semantic intent than raw delimiter typing. They may replace an equivalent recognized wrapper while preserving other syntax. Bold and italic toggle independently on an exact projected span, including combined triple markers. A multiline shortcut removes a style if every target has it. Otherwise it adds the style to the remaining targets. Separate spans at opposite ends of a line do not form a single wrapper.
+
+The link command wraps selected single-line source with a placeholder destination. Inside an existing link it selects the destination without changing source.
 
 ## Tables and Source-Aware Interaction
 

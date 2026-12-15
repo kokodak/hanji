@@ -135,27 +135,13 @@ fn toggle_delimited(
         return format_lines(document, range, marker, index);
     }
 
-    if let Some((outer, inner, current)) = delimited_range(document, range, marker, index) {
-        let new_marker = match (current, marker) {
-            ("__", "*") | ("_", "**") => "___",
-            ("___", "*") => "__",
-            ("___", "**") => "_",
-            ("**", "*") | ("*", "**") => "***",
-            ("***", "*") => "**",
-            ("***", "**") => "*",
-            _ => "",
-        };
-        let start = outer.start + new_marker.len();
-        document.apply(Transaction::new(
-            vec![
-                TextEdit::replace(TextRange::new(outer.start, inner.start), new_marker),
-                TextEdit::replace(TextRange::new(inner.end, outer.end), new_marker),
-            ],
-            Some(Selection::single(TextRange::new(
-                start,
-                start + inner.len(),
-            ))),
-        ))?;
+    if let Some(toggle) = marker_toggle(document, range, marker, index) {
+        let start = toggle.outer.start + toggle.marker.len();
+        let selected = TextRange::new(start, start + toggle.inner.len());
+        document.apply(
+            Transaction::replace(toggle.outer, toggle.replacement(document))
+                .with_selection_after(Selection::single(selected)),
+        )?;
     } else {
         let Some((replacement, selection_after)) =
             wrapped_selection_replacement(document.text(), range, marker)
@@ -179,23 +165,23 @@ fn format_lines(
 ) -> Result<bool, MarkdownCommandError> {
     let mut targets = Vec::new();
     for range in index.formatting_ranges(selection)? {
-        let text = &document.text()[range.start..range.end];
-        let inner = text
-            .strip_prefix(marker)
-            .and_then(|s| s.strip_suffix(marker));
-        targets.push((range, inner));
+        let toggle = marker_toggle(document, range, marker, index);
+        targets.push((range, toggle));
     }
     if targets.is_empty() {
         return Ok(false);
     }
-    let remove = targets.iter().all(|(_, inner)| inner.is_some());
+    let remove = targets
+        .iter()
+        .all(|(_, toggle)| toggle.is_some_and(|t| t.active));
     let mut end = selection.end;
     let mut edits = Vec::new();
-    for (range, inner) in targets {
-        let replacement = if remove {
-            inner.unwrap().to_owned()
-        } else if inner.is_some() {
-            continue;
+    for (range, toggle) in targets {
+        let replacement = if let Some(toggle) = toggle {
+            if toggle.active && !remove {
+                continue;
+            }
+            toggle.replacement(document)
         } else {
             wrapped_selection_replacement(document.text(), range, marker)
                 .unwrap()
@@ -221,7 +207,7 @@ fn wrapped_selection_replacement(
     }
 
     let selected = text.get(range.start..range.end)?;
-    let content = if should_flatten_inner_markers(marker) {
+    let content = if should_flatten_inner_markers(marker) && selected.contains(marker) {
         flatten_inner_markers(selected, marker)
     } else {
         selected.to_string()
@@ -367,12 +353,27 @@ fn single_selection_range(document: &Document) -> Result<TextRange, MarkdownComm
     Ok(ranges[0])
 }
 
-fn delimited_range<'a>(
-    document: &'a Document,
+#[derive(Clone, Copy)]
+struct MarkerToggle {
+    outer: TextRange,
+    inner: TextRange,
+    marker: &'static str,
+    active: bool,
+}
+
+impl MarkerToggle {
+    fn replacement(self, document: &Document) -> String {
+        let text = &document.text()[self.inner.start..self.inner.end];
+        format!("{}{text}{}", self.marker, self.marker)
+    }
+}
+
+fn marker_toggle(
+    document: &Document,
     range: TextRange,
     marker: &str,
     index: &MarkdownIndex,
-) -> Option<(TextRange, TextRange, &'a str)> {
+) -> Option<MarkerToggle> {
     let line = index.line_at_offset(range.start)?;
     let pairs = line
         .style_marker_ranges()
@@ -393,7 +394,21 @@ fn delimited_range<'a>(
         let outer = TextRange::new(pair.opening.start, pair.closing.end);
         let inner = TextRange::new(pair.opening.end, pair.closing.start);
         if range == outer || range == inner {
-            return Some((outer, inner, current));
+            let (marker, active) = match (current, marker) {
+                ("__", "*") | ("_", "**") => ("___", false),
+                ("___", "*") => ("__", true),
+                ("___", "**") => ("_", true),
+                ("**", "*") | ("*", "**") => ("***", false),
+                ("***", "*") => ("**", true),
+                ("***", "**") => ("*", true),
+                _ => ("", true),
+            };
+            return Some(MarkerToggle {
+                outer,
+                inner,
+                marker,
+                active,
+            });
         }
     }
     None
@@ -413,6 +428,49 @@ mod tests {
         assert_eq!(d.text(), "- **one**\r\n- **two**\r\n\r\n> **three**");
         toggle_strong(&mut d).unwrap();
         assert_eq!(d.text(), source);
+    }
+
+    #[test]
+    fn multiline_toggles_keep_other_styles_and_respect_distinct_pairs() {
+        for (source, command, formatted, cleared) in [
+            (
+                "**one**\n__two__",
+                MarkdownCommand::ToggleEmphasis,
+                "***one***\n___two___",
+                "**one**\n__two__",
+            ),
+            (
+                "*one*\n_two_",
+                MarkdownCommand::ToggleStrong,
+                "***one***\n___two___",
+                "*one*\n_two_",
+            ),
+            (
+                "**one** and **two**\n**three**",
+                MarkdownCommand::ToggleStrong,
+                "**one and two**\n**three**",
+                "one and two\nthree",
+            ),
+            (
+                "__one__\nplain\n*three*",
+                MarkdownCommand::ToggleStrong,
+                "__one__\n**plain**\n***three***",
+                "one\nplain\n*three*",
+            ),
+        ] {
+            let mut d = Document::new(source);
+            d.set_selection(Selection::single(TextRange::new(0, d.len())))
+                .unwrap();
+            execute_markdown_command(&mut d, command).unwrap();
+            assert_eq!(d.text(), formatted);
+            assert_eq!(d.selection().primary(), TextRange::new(0, formatted.len()));
+            execute_markdown_command(&mut d, command).unwrap();
+            assert_eq!(d.text(), cleared);
+            d.undo().unwrap();
+            assert_eq!(d.text(), formatted);
+            d.undo().unwrap();
+            assert_eq!(d.text(), source);
+        }
     }
 
     #[test]
