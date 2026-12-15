@@ -64,6 +64,7 @@ Run broader checks when a change crosses crate boundaries.
 
 ## Contents
 
+- [Hanji benchmarks](benchmarks.md): repeatable performance fixtures and checks.
 - [Website](website.md): local preview and GitHub Pages deployment.
 - [Releasing](releasing.md): versioning, packaging, tags, and GitHub Releases.
 - [`CONTRIBUTING.md`](../../CONTRIBUTING.md): issue, pull request, review, and AI-assistance policy.
