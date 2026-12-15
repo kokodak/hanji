@@ -20,7 +20,7 @@ UTF-8 Markdown source
 
 ## Changes to the source
 
-The editor compares matching source lines at the start and end of successive snapshots. Parsing starts at the block containing the preceding line because a table can consume a new row or acquire a delimiter. Parsing stops at the first common block boundary in the unchanged suffix. Removing a closing fence or comment can extend the affected region to the end of the file.
+The core records the outer byte range touched by the latest transaction, undo or redo and a weak reference to its input buffer. For adjacent snapshots, the block index uses the corresponding source lines to skip the unchanged prefix and suffix. It compares source lines when snapshots are unrelated, a revision was skipped, or the edit endpoints cannot be mapped. Parsing starts at the block containing the preceding line because a table can consume a new row or acquire a delimiter. Parsing stops at the first common block boundary in the unchanged suffix. Removing a closing fence or comment can extend the affected region to the end of the file.
 
 New source ranges and reference destinations always borrow from the current snapshot. Rebuilding the definition map in source order keeps the first definition authoritative and permits forward references. A change to a distant definition therefore updates visible links and images. `Editor::cached_projection()` materializes all lines only when requested.
 

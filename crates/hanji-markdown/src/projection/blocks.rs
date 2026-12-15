@@ -128,22 +128,31 @@ pub(super) fn index(document: &Document) -> Vec<Row> {
     rows
 }
 
+fn unchanged_edges(previous: &Document, document: &Document) -> (usize, usize) {
+    let old_len = previous.line_count();
+    if let Some(changed) = document.changed_lines_since(previous) {
+        return (changed.start, old_len - changed.end);
+    }
+    // An independent snapshot or a skipped revision has no shared edit history.
+    let n = document.line_count();
+    let overlap = n.min(old_len);
+    let equal = |a, b| document_line(previous, a).1 == document_line(document, b).1;
+    let prefix = (0..overlap).take_while(|&i| equal(i, i)).count();
+    let suffix = (0..overlap - prefix)
+        .take_while(|&i| equal(old_len - 1 - i, n - 1 - i))
+        .count();
+    (prefix, suffix)
+}
+
 /// Repair the changed blocks, including the preceding row because a table
 /// header depends on its delimiter and a table can grow by one or more rows.
-/// Comparing the snapshots also covers batched edits, undo, and IME replacement.
 pub(super) fn repair(
     previous: &Document,
     old: &[Row],
     document: &Document,
 ) -> (Vec<Row>, std::ops::Range<usize>) {
     let n = document.line_count();
-    let overlap = n.min(old.len());
-    let equal = |a, b| document_line(previous, a).1 == document_line(document, b).1;
-    let prefix = (0..overlap).take_while(|&i| equal(i, i)).count();
-    let suffix = (0..overlap - prefix)
-        .take_while(|&i| equal(old.len() - 1 - i, n - 1 - i))
-        .count();
-
+    let (prefix, suffix) = unchanged_edges(previous, document);
     let lookbehind = prefix.saturating_sub(1);
     let start = lookbehind - old[lookbehind].offset;
     let mut rows = Vec::with_capacity(n);
@@ -300,12 +309,33 @@ mod tests {
     #[test]
     fn a_local_edit_reparses_only_the_changed_and_lookbehind_lines() {
         let before = Document::new("**text**\n".repeat(10_000));
-        let mut edited = before.text().to_owned();
-        edited.insert(before.line_range(5_000).unwrap().start, '#');
-        let after = Document::new(edited);
+        let mut after = before.snapshot();
+        let pos = before.line_range(5_000).unwrap().start;
+        after
+            .apply(hanji_core::Transaction::insert(pos, "#"))
+            .unwrap();
+        assert_eq!(unchanged_edges(&before, &after), (5_000, 5_000));
         let (updated, repaired) = repair(&before, &index(&before), &after);
         assert_eq!(repaired, 4_999..5_001);
         assert_eq!(updated, index(&after));
+    }
+
+    #[test]
+    fn transaction_edges_survive_repeated_rows_and_table_growth() {
+        let mut doc = Document::new("a\na\na\n| A |\n|---|\nend");
+        let before = doc.snapshot();
+        doc.apply(hanji_core::Transaction::insert(2, "a\n"))
+            .unwrap();
+        assert_eq!(unchanged_edges(&before, &doc), (1, 4));
+        let table = doc.snapshot();
+        doc.apply(hanji_core::Transaction::insert(doc.len() - 3, "| B |\n"))
+            .unwrap();
+        for previous in [&before, &table] {
+            assert_eq!(repair(previous, &index(previous), &doc).0, index(&doc));
+        }
+        let expanded = doc.snapshot();
+        doc.undo().unwrap();
+        assert_eq!(repair(&expanded, &index(&expanded), &doc).0, index(&table));
     }
 
     #[test]

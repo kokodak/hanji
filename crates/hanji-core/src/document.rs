@@ -1,18 +1,34 @@
 use crate::{EditError, Selection, TextBuffer, TextEdit, TextPosition, TextRange, Transaction};
-use std::sync::Arc;
+use std::ops::Range;
+use std::sync::{Arc, Weak};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Document {
     buffer: Arc<TextBuffer>,
+    // One transition only. Do not keep the previous text or its history alive.
+    last_edit: Option<(Weak<TextBuffer>, TextRange)>,
     selection: Selection,
     undo_stack: Vec<HistoryEntry>,
     redo_stack: Vec<HistoryEntry>,
 }
 
+// An invalidation hint is not part of document identity.
+impl PartialEq for Document {
+    fn eq(&self, other: &Self) -> bool {
+        self.buffer == other.buffer
+            && self.selection == other.selection
+            && self.undo_stack == other.undo_stack
+            && self.redo_stack == other.redo_stack
+    }
+}
+
+impl Eq for Document {}
+
 impl Document {
     pub fn new(text: impl Into<String>) -> Self {
         Self {
             buffer: Arc::new(TextBuffer::new(text)),
+            last_edit: None,
             selection: Selection::caret(0),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
@@ -23,6 +39,7 @@ impl Document {
     pub fn snapshot(&self) -> Self {
         Self {
             buffer: self.buffer.clone(),
+            last_edit: self.last_edit.clone(),
             selection: self.selection.clone(),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
@@ -31,6 +48,18 @@ impl Document {
 
     pub fn same_text(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.buffer, &other.buffer) || self.text() == other.text()
+    }
+
+    /// Rows in the previous snapshot touched by the last transaction, including
+    /// both endpoints. Unrelated or skipped snapshots require a full comparison.
+    pub fn changed_lines_since(&self, previous: &Self) -> Option<Range<usize>> {
+        let (base, range) = self.last_edit.as_ref()?;
+        if base.as_ptr() != Arc::as_ptr(&previous.buffer) {
+            return None;
+        }
+        let start = previous.line_index_at_offset(range.start).ok()?;
+        let end = previous.line_index_at_offset(range.end).ok()?;
+        Some(start..end + 1)
     }
 
     pub fn text(&self) -> &str {
@@ -105,6 +134,7 @@ impl Document {
 
     pub fn replace_all(&mut self, text: impl Into<String>) {
         self.buffer = Arc::new(TextBuffer::new(text));
+        self.last_edit = None;
         self.selection = Selection::caret(0);
         self.undo_stack.clear();
         self.redo_stack.clear();
@@ -130,11 +160,16 @@ impl Document {
 
         let before_text = std::mem::replace(&mut self.buffer, after_text);
         let before_selection = std::mem::replace(&mut self.selection, selection_after);
+        let changed = edits
+            .iter()
+            .map(|edit| edit.range)
+            .reduce(|a, b| TextRange::new(a.start.min(b.start), a.end.max(b.end)));
+        self.last_edit = changed.map(|range| (Arc::downgrade(&before_text), range));
         if join
             && self.redo_stack.is_empty()
             && let Some(entry) = self.undo_stack.last_mut()
         {
-            entry.record(&edits, before_text.as_str(), self.buffer.len());
+            entry.record(changed, before_text.as_str(), self.buffer.len());
             entry.after_selection = self.selection.clone();
             if entry.is_canceled(self.buffer.as_str()) {
                 self.undo_stack.pop();
@@ -147,7 +182,7 @@ impl Document {
             before_selection,
             after_selection: self.selection.clone(),
         };
-        entry.record(&edits, before_text.as_str(), self.buffer.len());
+        entry.record(changed, before_text.as_str(), self.buffer.len());
         self.undo_stack.push(entry);
         self.redo_stack.clear();
         Ok(true)
@@ -156,7 +191,7 @@ impl Document {
     pub fn undo(&mut self) -> Option<DocumentChange> {
         let mut entry = self.undo_stack.pop()?;
 
-        entry.reverse(Arc::make_mut(&mut self.buffer));
+        self.reverse(&mut entry);
         self.selection = entry.before_selection.clone();
         self.redo_stack.push(entry);
 
@@ -166,11 +201,16 @@ impl Document {
     pub fn redo(&mut self) -> Option<DocumentChange> {
         let mut entry = self.redo_stack.pop()?;
 
-        entry.reverse(Arc::make_mut(&mut self.buffer));
+        self.reverse(&mut entry);
         self.selection = entry.after_selection.clone();
         self.undo_stack.push(entry);
 
         Some(DocumentChange::Redone)
+    }
+
+    fn reverse(&mut self, entry: &mut HistoryEntry) {
+        self.last_edit = Some((Arc::downgrade(&self.buffer), entry.inverse.range));
+        entry.reverse(Arc::make_mut(&mut self.buffer));
     }
 
     pub fn can_undo(&self) -> bool {
@@ -197,12 +237,8 @@ struct HistoryEntry {
 }
 
 impl HistoryEntry {
-    fn record(&mut self, edits: &[TextEdit], before: &str, after_len: usize) {
-        let Some(changed) = edits
-            .iter()
-            .map(|edit| edit.range)
-            .reduce(|a, b| TextRange::new(a.start.min(b.start), a.end.max(b.end)))
-        else {
+    fn record(&mut self, changed: Option<TextRange>, before: &str, after_len: usize) {
+        let Some(changed) = changed else {
             return;
         };
         // The previous inverse already holds the original bytes inside its range.
@@ -243,6 +279,59 @@ impl HistoryEntry {
 mod tests {
     use super::*;
     use crate::TextRange;
+
+    #[test]
+    fn edit_bounds_belong_only_to_the_direct_predecessor() {
+        let mut document = Document::new("one\ntwo\nthree");
+        let first = document.snapshot();
+        document.apply(Transaction::insert(4, "new\n")).unwrap();
+        let next = document.snapshot();
+        assert_eq!(next.changed_lines_since(&first), Some(1..2));
+        assert_eq!(next.changed_lines_since(&Document::new(first.text())), None);
+        document.apply(Transaction::insert(0, "A")).unwrap();
+        assert_eq!(document.changed_lines_since(&first), None);
+        assert_eq!(document.changed_lines_since(&next), Some(0..1));
+        document.replace_all("reset");
+        assert_eq!(document.changed_lines_since(&next), None);
+    }
+
+    #[test]
+    fn a_group_tracks_each_transaction_then_the_whole_undo_and_redo() {
+        let mut document = Document::new("one\ntwo\nthree");
+        let original = document.snapshot();
+        document.apply(Transaction::insert(0, "start\n")).unwrap();
+        let middle = document.snapshot();
+        document
+            .apply_grouped(Transaction::insert(document.len(), "!"), true)
+            .unwrap();
+        assert_eq!(document.changed_lines_since(&middle), Some(3..4));
+        let edited = document.snapshot();
+        document.undo().unwrap();
+        assert_eq!(document.changed_lines_since(&edited), Some(0..4));
+        assert_eq!(document.snapshot(), original);
+        let restored = document.snapshot();
+        document.redo().unwrap();
+        assert_eq!(document.changed_lines_since(&restored), Some(0..3));
+        assert_eq!(document.snapshot(), edited);
+    }
+
+    #[test]
+    fn a_batch_covers_the_outermost_edits_in_original_coordinates() {
+        let mut document = Document::new("one\ntwo\nthree\nfour");
+        let before = document.snapshot();
+        document
+            .apply(Transaction::new(
+                vec![
+                    TextEdit::replace(TextRange::new(8, 14), ""),
+                    TextEdit::insert(4, "new\n"),
+                ],
+                None,
+            ))
+            .unwrap();
+        assert_eq!(document.changed_lines_since(&before), Some(1..4));
+        assert!(document.apply(Transaction::insert(100, "x")).is_err());
+        assert_eq!(document.changed_lines_since(&before), Some(1..4));
+    }
 
     #[test]
     fn applies_insert_transaction_and_moves_selection() {
