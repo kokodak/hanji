@@ -212,9 +212,7 @@ fn file_filter_routes_keys_and_preserves_the_document_until_open(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn file_search_scrolls_to_distant_results_and_the_title_reveals_the_active_file(
-    cx: &mut TestAppContext,
-) {
+fn file_search_scrolls_to_distant_results_and_the_title_stays_passive(cx: &mut TestAppContext) {
     let root = browser_folder("list-scroll");
     for i in 0..100 {
         std::fs::write(root.join(format!("file-{i:03}.md")), "").unwrap();
@@ -225,8 +223,8 @@ fn file_search_scrolls_to_distant_results_and_the_title_reveals_the_active_file(
     pick(&view, cx, &last);
     cx.background_executor.advance_clock(duration);
     assert!(cx.debug_bounds(">>").is_some());
-    let find = cx.debug_bounds(":find").unwrap();
-    cx.simulate_click(find.center(), Default::default());
+    assert!(cx.debug_bounds(":find").is_none());
+    cx.simulate_keystrokes("cmd-p");
     cx.run_until_parked();
     assert!(cx.debug_bounds("selected-file:alpha.md").is_some());
     cx.simulate_keystrokes("up");
@@ -237,6 +235,12 @@ fn file_search_scrolls_to_distant_results_and_the_title_reveals_the_active_file(
     cx.background_executor.advance_clock(duration);
     let name = cx.debug_bounds("current-document").unwrap();
     cx.simulate_click(name.center(), Default::default());
+    cx.background_executor.advance_clock(duration);
+    view.update(cx, |editor, _| {
+        assert_eq!(editor.session.path(), last);
+        assert!(!editor.file_browser_visible);
+    });
+    cx.simulate_keystrokes("cmd-shift-e");
     cx.background_executor.advance_clock(duration);
     assert!(cx.debug_bounds(">>").is_some());
     view.update(cx, |editor, _| {

@@ -136,7 +136,7 @@ pub(super) fn welcome_link(
 }
 
 impl Hanji {
-    pub(super) fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_status_bar(&self, cx: &App) -> impl IntoElement {
         let mut bar = div()
             .flex()
             .flex_shrink_0()
@@ -152,10 +152,7 @@ impl Hanji {
             .text_color(rgb(0x68746d))
             .whitespace_nowrap()
             .overflow_hidden()
-            .child(files_toggle(self.files_toggle_progress, cx))
-            .when(self.files.root.is_some(), |bar| {
-                bar.child(link(":find", FindFile))
-            });
+            .child(files_toggle(self.files_toggle_progress, cx));
         let mut status = div()
             .flex_1()
             .min_w(px(0.))
@@ -172,30 +169,16 @@ impl Hanji {
 
         let doc = self.session.editor();
         let path = self.session.path();
-        let name = document_path_label(path);
-        let mut document = div()
+        let document = div()
             .id("current-document")
             .debug_selector(|| "current-document".into())
             .min_w(px(0.))
             .overflow_hidden()
-            .text_ellipsis();
-        if is_scratch_document_path(path) {
-            document = document.child(name);
-        } else {
-            document = document
-                .tooltip(path_tooltip(path.to_owned()))
-                .cursor_pointer()
-                .underline()
-                .text_decoration_1()
-                .text_color(rgb(LINK_TEXT_COLOR))
-                .hover(|style| style.text_color(rgb(0xd1a900)))
-                .on_click(cx.listener(|editor, _, window, cx| {
-                    editor.dismiss_file_filter(window, cx);
-                    editor.update_file_browser_root_for_session();
-                    editor.show_file_browser(window, cx);
-                }))
-                .child(name);
-        }
+            .text_ellipsis()
+            .when(!is_scratch_document_path(path), |label| {
+                label.tooltip(path_tooltip(path.to_owned()))
+            })
+            .child(document_path_label(path));
         let mut details = div()
             .flex()
             .items_center()
