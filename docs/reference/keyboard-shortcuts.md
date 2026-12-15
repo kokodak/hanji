@@ -18,9 +18,9 @@ The desktop app binds these shortcuts in [`main.rs`](../../apps/hanji/src/main.r
 
 **Open** accepts a Markdown file or a folder. Choosing a file opens it and shows its parent folder in **Files**. Choosing a folder updates the list and leaves the current document open.
 
-**New** keeps the current folder and uses it as the initial save location. If a new or opened document would replace unsaved work, choose **Save**, **Cancel**, or **Discard**.
+**New** keeps the current folder and uses it as the initial save location. If a new or opened document would replace unsaved work, choose **Save**, **Cancel**, or **Discard**. The status bar shows `[+]` for unsaved work and the current source line and line count. Click the document name to reveal it in **Files**.
 
-**Find File** filters the current list by filename or relative path, ignoring case. Filename matches come first. Use ↑ and ↓ or Shift Tab and Tab to select a result, Enter to open it, and Escape to cancel. With no folder selected, ⌘ P opens the file or folder picker. Hover over a file to see its full path.
+**Find File** (also `:find`) filters the current list by filename or relative path, ignoring case. Filename matches come first. Use ↑ and ↓ or Shift Tab and Tab to select a result, Enter to open it, and Escape to cancel. With no folder selected, ⌘ P opens the file or folder picker. Hover over a file to see its full path.
 
 **Files** shows folders containing Markdown documents. Click `+ folder/` to expand it or `- folder/` to collapse it. Find File searches collapsed folders too. Opening a result reveals its parent folders.
 

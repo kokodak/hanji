@@ -117,13 +117,113 @@ pub(super) fn files_toggle(progress: f32, cx: &App) -> impl IntoElement {
 
 pub(super) fn welcome_link(
     label: &'static str,
+    shortcut: &'static str,
     action: impl gpui::Action + 'static,
 ) -> impl IntoElement {
     action_link(label, action)
+        .justify_between()
+        .gap_6()
+        .text_decoration_none()
         .text_color(rgb(LINK_TEXT_COLOR))
-        .text_decoration_color(rgb(LINK_TEXT_COLOR))
         .hover(|style| style.text_color(rgb(0xd1a900)))
-        .child(label)
+        .child(div().underline().text_decoration_1().child(label))
+        .child(
+            div()
+                .text_color(rgb(0x68746d))
+                .text_size(px(13.))
+                .child(shortcut),
+        )
+}
+
+impl Hanji {
+    pub(super) fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut bar = div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap_4()
+            .h(px(STATUS_BAR_HEIGHT))
+            .w_full()
+            .pl(px(STATUS_BAR_LEFT_CONTENT_X))
+            .pr(px(18.))
+            .font_family("Menlo")
+            .text_size(px(13.))
+            .line_height(px(20.))
+            .text_color(rgb(0x68746d))
+            .whitespace_nowrap()
+            .overflow_hidden()
+            .child(files_toggle(self.files_toggle_progress, cx))
+            .when(self.files.root.is_some(), |bar| {
+                bar.child(link(":find", FindFile))
+            });
+        let mut status = div()
+            .flex_1()
+            .min_w(px(0.))
+            .overflow_hidden()
+            .text_ellipsis()
+            .text_size(px(12.));
+        if let Some(message) = self.status_message.as_ref() {
+            status = status.child(message.clone());
+        }
+        bar = bar.child(status);
+        if self.welcome_visible {
+            return bar;
+        }
+
+        let doc = self.session.editor();
+        let path = self.session.path();
+        let name = document_path_label(path);
+        let mut document = div()
+            .id("current-document")
+            .debug_selector(|| "current-document".into())
+            .min_w(px(0.))
+            .overflow_hidden()
+            .text_ellipsis();
+        if is_scratch_document_path(path) {
+            document = document.child(name);
+        } else {
+            document = document
+                .tooltip(path_tooltip(path.to_owned()))
+                .cursor_pointer()
+                .underline()
+                .text_decoration_1()
+                .text_color(rgb(LINK_TEXT_COLOR))
+                .hover(|style| style.text_color(rgb(0xd1a900)))
+                .on_click(cx.listener(|editor, _, window, cx| {
+                    editor.dismiss_file_filter(window, cx);
+                    editor.update_file_browser_root_for_session();
+                    editor.show_file_browser(window, cx);
+                }))
+                .child(name);
+        }
+        let mut details = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .min_w(px(0.))
+            .child(document);
+        if self.session.is_dirty() {
+            details = details.child(div().text_color(rgb(MARKDOWN_MARKER_COLOR)).child("[+]"));
+        }
+        if self.persistence.external {
+            details = details.child("[Changed on disk]");
+        } else if self.persistence.autosave && self.session.on_disk() {
+            details = details.child("[Auto Save]");
+        }
+        if doc.source_mode() {
+            details = details.child("-- SOURCE --");
+        }
+        let line = doc
+            .line_index_at_offset(doc.selection().head())
+            .unwrap_or_default()
+            + 1;
+        bar.child(details).child(
+            div()
+                .flex_shrink_0()
+                .text_size(px(12.))
+                .child(format!("{line}/{}", doc.line_count())),
+        )
+    }
 }
 
 struct PathTooltip(SharedString);

@@ -212,6 +212,41 @@ fn file_filter_routes_keys_and_preserves_the_document_until_open(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn file_search_scrolls_to_distant_results_and_the_title_reveals_the_active_file(
+    cx: &mut TestAppContext,
+) {
+    let root = browser_folder("list-scroll");
+    for i in 0..100 {
+        std::fs::write(root.join(format!("file-{i:03}.md")), "").unwrap();
+    }
+    let (view, cx) = editor_window(cx, "");
+    let duration = Duration::from_millis(FILE_BROWSER_ANIMATION_DURATION_MS);
+    let last = root.join("other.md");
+    pick(&view, cx, &last);
+    cx.background_executor.advance_clock(duration);
+    assert!(cx.debug_bounds(">>").is_some());
+    let find = cx.debug_bounds(":find").unwrap();
+    cx.simulate_click(find.center(), Default::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("selected-file:alpha.md").is_some());
+    cx.simulate_keystrokes("up");
+    assert!(cx.debug_bounds("selected-file:other.md").is_some());
+    cx.simulate_input("beta");
+    assert!(cx.debug_bounds("selected-file:beta.md").is_some());
+    cx.simulate_keystrokes("escape cmd-shift-e");
+    cx.background_executor.advance_clock(duration);
+    let name = cx.debug_bounds("current-document").unwrap();
+    cx.simulate_click(name.center(), Default::default());
+    cx.background_executor.advance_clock(duration);
+    assert!(cx.debug_bounds(">>").is_some());
+    view.update(cx, |editor, _| {
+        assert_eq!(editor.session.path(), last);
+        assert!(editor.file_browser_visible);
+    });
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
 fn reuses_the_folder_until_activation_and_ignores_superseded_scans(cx: &mut TestAppContext) {
     let root = browser_folder("activation");
     let previous = browser_folder("previous");
@@ -385,7 +420,7 @@ fn welcome_open_accepts_a_folder_or_a_file_and_keeps_both_markers_visible(cx: &m
     fs::create_dir(&root).unwrap();
     fs::write(&path, "# Notes").unwrap();
     let (view, cx) = editor_window(cx, "");
-    assert!(cx.debug_bounds("Open (⌘ O)").is_some());
+    assert!(cx.debug_bounds("Create").is_some());
 
     view.update_in(cx, |editor, window, cx| {
         editor.open_local_document(root.clone(), OpenSource::Picker, window, cx);
@@ -395,7 +430,7 @@ fn welcome_open_accepts_a_folder_or_a_file_and_keeps_both_markers_visible(cx: &m
     view.update(cx, |editor, _| {
         assert_eq!(editor.files.entries[0].path, path)
     });
-    assert!(cx.debug_bounds("Open (⌘ O)").is_some());
+    assert!(cx.debug_bounds("Create").is_some());
     assert!(cx.debug_bounds("Open").is_some());
 
     let duration = Duration::from_millis(FILE_BROWSER_ANIMATION_DURATION_MS);

@@ -2109,35 +2109,6 @@ impl Hanji {
         format!("{name}{dirty}")
     }
 
-    fn status_detail(&self) -> String {
-        let mut status_detail = if self.welcome_visible {
-            String::new()
-        } else {
-            self.document_label()
-        };
-
-        if self.persistence.external {
-            status_detail.push_str(" · Changed on disk");
-        } else if self.persistence.autosave && self.session.on_disk() {
-            status_detail.push_str(" · Auto Save");
-        }
-        if self.session.editor().source_mode() {
-            status_detail.push_str(" · Source");
-        }
-        if let Some(message) = self
-            .status_message
-            .as_deref()
-            .filter(|message| !message.is_empty())
-        {
-            if !status_detail.is_empty() {
-                status_detail.push_str(" · ");
-            }
-            status_detail.push_str(message);
-        }
-
-        status_detail
-    }
-
     fn reset_caret_blink(&mut self) {
         self.caret_opacity = 1.0;
         self.caret_last_activity_at = Instant::now();
@@ -2272,12 +2243,11 @@ impl Hanji {
                         div()
                             .flex()
                             .flex_col()
-                            .items_center()
                             .gap_3()
                             .text_size(px(15.0))
                             .line_height(px(22.0))
-                            .child(navigation::welcome_link("Create (⌘ N)", NewDocument))
-                            .child(navigation::welcome_link("Open (⌘ O)", OpenDocument)),
+                            .child(navigation::welcome_link("Create", "⌘ N", NewDocument))
+                            .child(navigation::welcome_link("Open", "⌘ O", OpenDocument)),
                     ),
             )
     }
@@ -2463,7 +2433,6 @@ impl Focusable for Hanji {
 
 impl Render for Hanji {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let status_detail: SharedString = self.status_detail().into();
         let last_edited_label: SharedString = format_last_edited_time(self.last_edited_at).into();
         let editor_cursor =
             if self.image_resize.is_some() || matches!(self.hovered_image, Some((_, true))) {
@@ -2628,30 +2597,7 @@ impl Render for Hanji {
             .size_full()
             .bg(rgb(0xffffff))
             .text_color(rgb(0x111111))
-            .child(
-                div()
-                    .flex()
-                    .flex_shrink_0()
-                    .h(px(STATUS_BAR_HEIGHT))
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .bg(rgb(0xffffff))
-                    .pl(px(STATUS_BAR_LEFT_CONTENT_X))
-                    .pr(px(18.0))
-                    .child(navigation::files_toggle(self.files_toggle_progress, cx))
-                    .child(
-                        div()
-                            .ml_3()
-                            .min_w(px(0.))
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .text_sm()
-                            .text_color(rgb(0x6b7280))
-                            .child(status_detail),
-                    ),
-            )
+            .child(self.render_status_bar(cx))
             .child(
                 div()
                     .flex_shrink_0()

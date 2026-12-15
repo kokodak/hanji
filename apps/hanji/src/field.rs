@@ -245,14 +245,13 @@ impl Render for Field {
             .flex_1()
             .min_w(px(32.))
             .h(px(26.))
-            .px_2()
-            .rounded(px(5.))
+            .px_1()
             .overflow_hidden()
-            .border_1()
+            .border_b_1()
             .border_color(rgb(if focus.is_focused(w) {
-                0x7994b2
+                MARKDOWN_MARKER_COLOR
             } else {
-                0xd1d5db
+                APP_DIVIDER_COLOR
             }))
             .cursor_text()
             .track_focus(&self.focus)
@@ -325,9 +324,9 @@ impl Render for Field {
                             w.paint_quad(fill(
                                 Bounds::new(origin + point(start, px(3.)), size(width, px(18.))),
                                 rgb(if sel.range().is_empty() {
-                                    0x1a2430
+                                    MARKDOWN_MARKER_COLOR
                                 } else {
-                                    0xc9dffa
+                                    0xd9efdd
                                 }),
                             ));
                         }

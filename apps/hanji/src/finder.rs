@@ -237,6 +237,8 @@ impl Hanji {
         let mut panel = div()
             .flex()
             .flex_col()
+            .font_family("Menlo")
+            .text_size(px(13.))
             .gap_1()
             .px_4()
             .py_2()
@@ -246,9 +248,10 @@ impl Hanji {
             .flex()
             .items_center()
             .gap_2()
+            .child(div().text_color(rgb(MARKDOWN_MARKER_COLOR)).child("/"))
             .child(search.query.clone())
             .child(div().text_xs().text_color(rgb(0x6b7280)).child(format!(
-                "{} / {}",
+                "[{}/{}]",
                 current,
                 matches.len()
             )));
@@ -266,6 +269,7 @@ impl Hanji {
                     .flex()
                     .items_center()
                     .gap_2()
+                    .child(div().text_color(rgb(MARKDOWN_MARKER_COLOR)).child(":s"))
                     .child(field)
                     .child(Self::search_button("Replace", ReplaceOne))
                     .child(Self::search_button("Replace All", ReplaceAll)),
