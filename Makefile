@@ -1,4 +1,4 @@
-.PHONY: help app check-app check-docs build-app package-macos test benchmark metal
+.PHONY: help app check-app check-docs check-licenses build-app package-macos test benchmark metal
 
 METAL_TOOLCHAIN ?=
 FILE ?=
@@ -12,6 +12,7 @@ help:
 	@printf "  make app FILE=note.md  Run the Rust GPUI app with a Markdown file\n"
 	@printf "  make check-app         Check the Rust GPUI app\n"
 	@printf "  make check-docs        Validate documentation structure and links\n"
+	@printf "  make check-licenses    Test and generate macOS third-party notices\n"
 	@printf "  make build-app         Build the Rust GPUI app\n"
 	@printf "  make package-macos     Build a macOS app bundle and DMG\n"
 	@printf "  make package-macos VERSION=0.1.0\n"
@@ -61,6 +62,10 @@ check-app:
 
 check-docs:
 	python3 scripts/check-docs.py
+
+check-licenses:
+	python3 -B -m unittest discover -s scripts/licenses -v
+	python3 -B scripts/licenses/generate.py target/licenses/THIRD-PARTY-NOTICES.txt
 
 build-app:
 	@metal_toolchain="$$HANJI_METAL_TOOLCHAIN"; \
