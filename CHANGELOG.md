@@ -6,8 +6,29 @@ The format is based on [Keep a Changelog], and this project follows [Semantic Ve
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-15
+
+### Added
+
+- Press `Command+P` to find a Markdown file by name or relative path, including files in collapsed folders. Use the arrow keys and Enter to open a result.
+- Expand nested folders in Files and drag the divider to resize the sidebar. Press Escape during a drag to restore its previous width.
+- Added repeatable benchmarks for opening, editing and scrolling through Markdown documents, along with macOS launch and memory measurements.
+
+### Changed
+
+- One Open action now accepts files and folders. Opening a file shows its parent folder in Files. Choosing a folder keeps the current document open.
+- Replaced the heading outline in the sidebar with the file tree. The status bar shows the current line, line count and a `[+]` marker for unsaved changes.
+- Folder scans run in the background. Files reuses the results and renders only visible rows.
+- Formatting a selection across several lines applies markers to each nonempty line, preserving existing styles, list prefixes and blank lines.
+- Editing large documents now reuses the text buffer and unchanged Markdown rows. Undo history stores reversible edits, and opening a file shares the saved text until the first edit.
+
 ### Fixed
 
+- Hanji asks before replacing unsaved work when creating or opening a document.
+- Typing a complete closing marker now skips the matching characters that Hanji already inserted. Nested bold and italic spans can share opening or closing markers on the same line.
+- Enter and Backspace preserve list and quote boundaries. Nested items align with the parent text and move with their parent when indented.
+- Editing a reference link targets its shared definition. Resizing a reference image keeps its original reference key.
+- Copying Markdown cells between tables preserves inline formatting and the destination column alignment.
 - macOS packages now include Hanji's license and third-party notices in the app bundle.
 
 ## [0.2.0] - 2026-12-14
@@ -83,7 +104,8 @@ The format is based on [Keep a Changelog], and this project follows [Semantic Ve
 - Added core crates for text editing, Markdown projection, local storage, and future plugin API boundaries.
 - Added macOS DMG packaging and GitHub Release automation for preview distribution.
 
-[Unreleased]: https://github.com/kokodak/hanji/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/kokodak/hanji/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/kokodak/hanji/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/kokodak/hanji/compare/v0.1.2...v0.2.0
 [0.1.2]: https://github.com/kokodak/hanji/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/kokodak/hanji/compare/v0.1.0...v0.1.1
