@@ -329,6 +329,10 @@ pub fn marker_autocomplete_edit(
 
     let prefix = &text[..range.start];
     let suffix = &text[range.start..];
+    if new_text == "*" && empty_strong_pair(prefix, suffix) {
+        let caret = range.start + 1;
+        return Some((range.clone(), "**".into(), caret..caret));
+    }
     let boundary = suffix
         .chars()
         .next()
@@ -375,8 +379,22 @@ pub fn marker_autocomplete_edit(
         .or_else(|| strong_marker_autocomplete_edit(text, range, new_text))
 }
 
+fn empty_strong_pair(prefix: &str, suffix: &str) -> bool {
+    prefix.ends_with("**")
+        && !prefix.ends_with("***")
+        && suffix.starts_with("**")
+        && !suffix.starts_with("***")
+        && !crate::projection::is_escaped_marker(prefix, prefix.len() - 2)
+        && !has_unclosed_marker_before(prefix, prefix.len() - 2)
+}
+
 pub fn marker_skip_offset(text: &str, range: &Range<usize>, new_text: &str) -> Option<usize> {
-    if !range.is_empty() || !matches!(new_text, "*" | "**" | "]" | ")" | "`" | "~" | "~~" | "(") {
+    if !range.is_empty()
+        || !matches!(
+            new_text,
+            "*" | "**" | "***" | "]" | ")" | "`" | "~" | "~~" | "("
+        )
+    {
         return None;
     }
     let prefix = text.get(..range.start)?.rsplit('\n').next()?;
@@ -399,6 +417,15 @@ pub fn marker_skip_offset(text: &str, range: &Range<usize>, new_text: &str) -> O
         "~" if prefix.ends_with("~~") && suffix.starts_with("~~") => return None,
         "~" | "~~" if suffix.starts_with("~~") && prefix.contains("~~") => {
             return Some(range.start + 2);
+        }
+        "*" if empty_strong_pair(prefix, suffix) => return None,
+        "*" | "**" | "***"
+            if suffix.starts_with("***")
+                && !suffix.starts_with("****")
+                && prefix.contains("***")
+                && has_unclosed_marker_before(text, range.start) =>
+        {
+            return Some(range.start + 3);
         }
         "*" | "**" => {}
         _ => return None,
@@ -425,6 +452,16 @@ pub fn empty_marker_pair_delete_backward_edit(
 
     let prefix = text.get(..range.start)?;
     let suffix = text.get(range.start..)?;
+    if let Some(before) = prefix.strip_suffix("***")
+        && !before.ends_with('*')
+        && suffix.starts_with("***")
+        && !suffix.starts_with("****")
+        && !literal_context(text, before.len())
+        && !has_unclosed_marker_before(text, before.len())
+    {
+        let start = before.len();
+        return Some((start..range.start + 3, String::new(), start..start));
+    }
     for (left, right) in [
         ("![", "]()"),
         ("[", "]"),

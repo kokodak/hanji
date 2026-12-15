@@ -30,6 +30,8 @@ pub struct Editor {
     projection_cache: std::sync::OnceLock<MarkdownIndex>,
     source_cache: std::sync::OnceLock<MarkdownIndex>,
     group: Option<(TextInputMode, TextRange)>,
+    // Unconsumed bytes of a closer already crossed by this typing run.
+    skipped_closer: Option<TextRange>,
     selection: TextSelection,
 }
 
@@ -41,6 +43,7 @@ impl Editor {
             projection_cache: Default::default(),
             source_cache: Default::default(),
             group: None,
+            skipped_closer: None,
             selection: TextSelection::caret(0),
         }
     }
@@ -149,6 +152,7 @@ impl Editor {
 
     pub fn end_undo_group(&mut self) {
         self.group = None;
+        self.skipped_closer = None;
     }
 
     pub fn set_selection(&mut self, selection: TextSelection) -> Result<Update, Error> {
@@ -168,12 +172,25 @@ impl Editor {
             self.document.validate_range(range)?;
         }
         let previous = self.group.take();
+        let skipped = self.skipped_closer.take();
         let source_range = range.start..range.end;
 
         if !self.source_mode && matches!(mode, TextInputMode::Typing) {
+            if let Some(rest) = skipped
+                && range == TextRange::caret(rest.end)
+                && range == self.selection.range()
+                && !text.is_empty()
+                && self.source()[rest.start..rest.end].starts_with(&text)
+            {
+                let start = rest.start + text.len();
+                self.skipped_closer = (start < rest.end).then(|| TextRange::new(start, rest.end));
+                return Ok(Update::default());
+            }
             if let Some(offset) = marker_skip_offset(self.source(), &source_range, &text) {
                 self.document.set_selection(Selection::caret(offset))?;
                 self.selection = TextSelection::caret(offset);
+                let start = range.start + text.len();
+                self.skipped_closer = (start < offset).then(|| TextRange::new(start, offset));
                 return Ok(self.update_since(before));
             }
 
@@ -1120,6 +1137,65 @@ mod pairing_tests {
                 .replace_text(TextInput::typing(key.to_string()))
                 .unwrap();
         }
+    }
+
+    #[test]
+    fn typing_the_complete_closer_matches_literal_markdown() {
+        for source in [
+            "**bold**",
+            "~~done~~",
+            "***both***",
+            "**one** and **two**.",
+            "~~strike~~ then ***both***!",
+            "before **🦀** after",
+        ] {
+            let mut editor = Editor::new("");
+            type_keys(&mut editor, source);
+            assert_eq!(editor.source(), source);
+            assert_eq!(editor.selection(), TextSelection::caret(source.len()));
+        }
+    }
+
+    #[test]
+    fn skipping_a_closer_is_limited_to_the_current_typing_run() {
+        for marker in ["**", "~~", "***"] {
+            let source = format!("{marker}text{marker}");
+            let mut editor = Editor::new(&source);
+            editor
+                .set_selection(TextSelection::caret(source.len() - marker.len()))
+                .unwrap();
+            type_keys(&mut editor, &marker[..1]);
+            assert_eq!(editor.selection().head(), source.len());
+            type_keys(&mut editor, &marker[1..]);
+            assert_eq!(editor.source(), source);
+            assert!(!editor.can_undo());
+            type_keys(&mut editor, &marker[..1]);
+            assert_eq!(editor.source(), format!("{source}{}", &marker[..1]));
+        }
+        for interrupt in [true, false] {
+            let mut e = Editor::new("");
+            type_keys(&mut e, "**bold*");
+            if interrupt {
+                e.set_selection(e.selection()).unwrap();
+            } else {
+                e.end_undo_group();
+            }
+            type_keys(&mut e, "*");
+            assert_eq!(e.source(), "**bold***");
+        }
+    }
+
+    #[test]
+    fn a_third_star_extends_an_empty_pair_and_backspace_clears_it() {
+        let mut e = Editor::new("");
+        type_keys(&mut e, "***");
+        assert_eq!(e.source(), "******");
+        assert_eq!(e.selection().head(), 3);
+        e.execute(Command::DeleteBackward).unwrap();
+        assert_eq!(e.source(), "");
+        e.execute(Command::Undo).unwrap();
+        assert_eq!(e.source(), "******");
+        assert_eq!(e.selection().head(), 3);
     }
     #[test]
     fn pairs_skip_closers_and_keep_fence_completion() {

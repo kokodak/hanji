@@ -35,14 +35,14 @@ Typing policy currently supports:
 
 - inserting a closing strong marker after a completed opening marker;
 - inserting a matching closing backtick or tilde fence;
-- moving over an existing closing strong marker;
+- moving over a complete strong, strong-emphasis or strikethrough closer on the first matching keystroke;
 - removing an empty generated strong pair with Backspace;
 - wrapping a selection with supported delimiter input while preserving the selection;
 - leaving ambiguous, malformed, or unsupported marker input as literal source.
 
 Marker matching is confined to the current line and skips inline code and escaped stars. Inside fenced code, Enter keeps the indentation and Tab or Shift Tab changes it by two spaces. List and quote continuation are inactive there.
 
-Autocomplete is a convenience over source. It must not normalize unrelated Markdown or create hidden state.
+Autocomplete must preserve unrelated Markdown. A typing run can finish spelling a closer it just crossed without inserting those characters again. Only the remaining matching characters at that caret are consumed. Moving the selection, ending the run, issuing a command, pasting, or starting composition clears this allowance. It never changes the saved document or creates an undo entry.
 
 ## Structural Newline Policy
 

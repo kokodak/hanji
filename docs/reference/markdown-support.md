@@ -60,7 +60,7 @@ The semantic reveal rules are defined in [Live Preview](../design/live-preview.m
 - Select a fenced block language with ⌘ Shift L. Enter at the end of the opening fence moves into an existing empty first line. The desktop app applies line-local keyword, string, number and comment colors for Rust, JavaScript, TypeScript, Python, Go, JSON, and shell code. Multiline tokens are not tracked.
 - Bracket, parenthesis, inline code, strikethrough, strong and fenced-code completion outside literal code. Typing `![` at a boundary inserts `![]()`. New remote image requests wait until the caret leaves the destination. Fenced code preserves indentation on Enter.
 - Selection wrapping with supported marker input.
-- Closing-marker skipping and paired Backspace cleanup.
+- Closing-marker skipping and paired Backspace cleanup. Type the first closing character or the whole closer in one typing run for `**bold**`, `***both***`, and `~~strike~~`. A third star inside an empty strong pair extends it to strong emphasis.
 - Blockquote and list continuation or exit on newline.
 - Renumber consecutive ordered siblings on Enter, indentation changes and line deletion. A blank line starts a separate list.
 - List indentation and outdentation.
