@@ -7,6 +7,7 @@ pub use recovery::Recovery;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hanji_editor::{Command, Editor, Error as EditorError, TextInput, TextSelection, Update};
@@ -15,7 +16,7 @@ use hanji_editor::{Command, Editor, Error as EditorError, TextInput, TextSelecti
 pub struct DocumentSession {
     path: PathBuf,
     editor: Editor,
-    saved_text: String,
+    saved_text: Arc<String>,
     on_disk: bool,
     revision: u64,
 }
@@ -31,16 +32,11 @@ impl DocumentSession {
     }
 
     pub fn new(path: impl Into<PathBuf>, text: impl Into<String>) -> Self {
-        let text = text.into();
-        // Leave room for typing in the existing editable copy. Keep the disk
-        // baseline exact and bound the extra space to 4 KiB per session.
-        let mut editable = String::with_capacity(text.len() + text.len().min(4096));
-        editable.push_str(&text);
-
+        let editor = Editor::new(text);
         Self {
             path: path.into(),
-            editor: Editor::new(editable),
-            saved_text: text,
+            saved_text: editor.source_snapshot(),
+            editor,
             on_disk: false,
             revision: 0,
         }
@@ -67,7 +63,9 @@ impl DocumentSession {
     }
 
     pub fn is_dirty(&self) -> bool {
-        self.editor.source() != self.saved_text
+        let source = self.editor.source();
+        let saved = self.saved_text.as_str();
+        !std::ptr::eq(source, saved) && source != saved
     }
 
     pub fn revision(&self) -> u64 {
@@ -118,7 +116,10 @@ impl DocumentSession {
     }
 
     pub fn save_as(&mut self, path: impl Into<PathBuf>) -> io::Result<()> {
-        self.save_copy(path, self.editor.source().to_owned())
+        let path = path.into();
+        write_markdown(&path, self.editor.source())?;
+        self.finish_save(path);
+        Ok(())
     }
 
     /// Commit any rebased paths to the open document only after the destination is durable.
@@ -133,11 +134,15 @@ impl DocumentSession {
             self.replace_text(input)
                 .map_err(|_| io::Error::other("Could not apply rebased paths"))?;
         }
+        self.finish_save(path);
+        Ok(())
+    }
+
+    fn finish_save(&mut self, path: PathBuf) {
         self.end_undo_group();
         self.path = path;
-        self.saved_text = text;
+        self.saved_text = self.editor.source_snapshot();
         self.on_disk = true;
-        Ok(())
     }
 
     fn track_update(&mut self, update: Update) {
@@ -264,17 +269,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_first_typing_run_reuses_the_opened_buffer_and_preserves_the_baseline() {
+    fn the_first_edit_detaches_once_and_preserves_the_saved_baseline() {
         let directory = TestDirectory::new("first-edit");
         let path = directory.path().join("note.md");
         let text = "text\n".repeat(20_000);
         fs::write(&path, &text).unwrap();
         let mut session = DocumentSession::open(&path).unwrap();
-        let storage = session.editor().source().as_ptr();
+        let baseline = session.saved_text.as_ptr();
+        assert_eq!(session.editor().source().as_ptr(), baseline);
         session
             .set_selection(TextSelection::caret(text.len() / 2))
             .unwrap();
-        for _ in 0..20 {
+        session.replace_text(TextInput::typing("x")).unwrap();
+        let storage = session.editor().source().as_ptr();
+        assert_ne!(storage, baseline);
+        for _ in 1..20 {
             session.editor().projection_index().line(10_000).unwrap();
             session.replace_text(TextInput::typing("x")).unwrap();
             assert_eq!(session.editor().source().as_ptr(), storage);
@@ -284,6 +293,27 @@ mod tests {
         session.execute(Command::Undo).unwrap();
         assert!(!session.is_dirty());
         assert_eq!(session.editor().source(), text);
+    }
+
+    #[test]
+    fn saved_source_survives_failed_edits_and_detaches_on_undo() {
+        let directory = TestDirectory::new("saved-source");
+        let path = directory.path().join("note.md");
+        let mut session = DocumentSession::new(&path, "abc");
+        session.replace_text(TextInput::typing("x")).unwrap();
+        session.save_as(&path).unwrap();
+        let saved = session.editor().source_snapshot();
+        assert!(Arc::ptr_eq(&saved, &session.saved_text));
+        let invalid = TextInput::literal("\n").selecting_after(TextSelection::caret(99));
+        assert!(session.replace_text(invalid).is_err());
+        assert!(Arc::ptr_eq(&saved, &session.editor().source_snapshot()));
+        assert_eq!(session.editor().line_count(), 1);
+        session.execute(Command::Undo).unwrap();
+        assert_eq!(saved.as_str(), "xabc");
+        assert!(session.is_dirty());
+        assert!(!session.disk_changed().unwrap());
+        session.execute(Command::Redo).unwrap();
+        assert!(!session.is_dirty());
     }
 
     #[test]

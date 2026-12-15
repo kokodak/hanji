@@ -26,7 +26,7 @@ The revision is a monotonic notification counter. It increments for each success
 
 ## Open and Save
 
-Opening reads the complete UTF-8 Markdown file into a new editor and establishes that source as the saved baseline.
+Opening reads the complete UTF-8 Markdown file into a new editor. Opening and successful saves share the source allocation with the saved baseline. The first subsequent single edit copies the unchanged prefix and suffix directly around the replacement, reserving up to 4 KiB for further typing. The editor can reuse its line index because the saved baseline holds only the source.
 
 Before a normal save the session compares the disk bytes with its baseline. Changes, deletion, or unexpected creation block the write. Save As allows a separate copy or a replacement explicitly confirmed in the native dialog. The comparison does not lock out concurrent writers during the subsequent atomic write.
 
@@ -34,7 +34,7 @@ Creating or opening a document, closing a window, and quitting all use the same 
 
 Saving performs these steps.
 
-1. Copy the editor's current source.
+1. Borrow the editor's current source or use the supplied copy with rebased paths.
 2. Create a unique temporary file beside the destination.
 3. Write all bytes and synchronize the temporary file.
 4. Rename the temporary file over the destination.

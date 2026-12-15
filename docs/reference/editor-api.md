@@ -39,6 +39,7 @@ Primary read methods:
 
 ```rust
 pub fn source(&self) -> &str;
+pub fn source_snapshot(&self) -> std::sync::Arc<String>;
 pub fn len(&self) -> usize;
 pub fn is_empty(&self) -> bool;
 pub fn find_all(&self, query: &str) -> Vec<TextRange>;
@@ -53,6 +54,8 @@ pub fn cached_projection(&self) -> &MarkdownProjection<'_>;
 pub fn can_undo(&self) -> bool;
 pub fn can_redo(&self) -> bool;
 ```
+
+`source_snapshot` shares the current UTF-8 source without retaining the line index, rendered lines or undo history. A later edit preserves the bytes of retained snapshots.
 
 `Heading` contains a `level: u8`, visible `title: String`, unique `anchor: String` and UTF-8 source `offset: usize`. The outline excludes fenced content in either view.
 

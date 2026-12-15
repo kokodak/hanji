@@ -85,6 +85,11 @@ impl Document {
         self.last_edit = Some((previous, lines));
     }
 
+    /// Share just the source bytes, independent of line starts and history.
+    pub fn shared_text(&self) -> Arc<String> {
+        self.buffer.shared_text()
+    }
+
     pub fn text(&self) -> &str {
         self.buffer.as_str()
     }

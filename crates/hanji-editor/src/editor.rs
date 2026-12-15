@@ -49,6 +49,11 @@ impl Editor {
         self.document.text()
     }
 
+    /// Retain the current source without keeping line metadata or history.
+    pub fn source_snapshot(&self) -> std::sync::Arc<String> {
+        self.document.shared_text()
+    }
+
     pub fn len(&self) -> usize {
         self.document.len()
     }

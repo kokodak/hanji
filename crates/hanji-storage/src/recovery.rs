@@ -80,7 +80,7 @@ impl Recovery {
         let (path, body) = body.split_at_checked(number()?).ok_or_else(invalid)?;
         let (baseline, source) = body.split_at_checked(number()?).ok_or_else(invalid)?;
         let mut session = DocumentSession::new(path, source);
-        session.saved_text = baseline.to_owned();
+        session.saved_text = Arc::new(baseline.to_owned());
         session.on_disk = number()? == 1;
         if !session.is_dirty() {
             return Err(invalid());

@@ -1,8 +1,9 @@
+use std::sync::Arc;
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextBuffer {
-    text: String,
+    text: Arc<String>,
     line_index: LineIndex,
 }
 
@@ -11,7 +12,14 @@ impl TextBuffer {
         let text = text.into();
         let line_index = LineIndex::new(&text);
 
-        Self { text, line_index }
+        Self {
+            text: Arc::new(text),
+            line_index,
+        }
+    }
+
+    pub(crate) fn shared_text(&self) -> Arc<String> {
+        self.text.clone()
     }
 
     pub fn as_str(&self) -> &str {
@@ -129,36 +137,27 @@ impl TextBuffer {
     }
 
     pub(crate) fn edited(&self, edits: &[TextEdit]) -> Result<Self, EditError> {
-        let [edit] = edits else {
-            let mut next = self.clone();
-            next.apply_edits(edits)?;
-            return Ok(next);
-        };
-
-        self.validate_range(edit.range)?;
-        // Copy each side straight to its final position in the new snapshot.
-        let mut text = String::with_capacity(self.len() - edit.range.len() + edit.text.len());
-        text.push_str(&self.text[..edit.range.start]);
-        text.push_str(&edit.text);
-        text.push_str(&self.text[edit.range.end..]);
-        let mut line_index = self.line_index.clone();
-        line_index.replace(edit);
-        Ok(Self { text, line_index })
+        let mut next = self.clone();
+        next.apply_edits(edits)?;
+        Ok(next)
     }
 
     pub fn apply_edits(&mut self, edits: &[TextEdit]) -> Result<(), EditError> {
-        validate_edits(&self.text, edits)?;
-
+        if edits.is_empty() {
+            return Ok(());
+        }
         if let [edit] = edits {
+            self.validate_range(edit.range)?;
             self.replace_validated(edit);
             return Ok(());
         }
+        validate_edits(&self.text, edits)?;
         let mut edits = edits.to_vec();
         edits.sort_by_key(|edit| edit.range.start);
 
+        let text = Arc::make_mut(&mut self.text);
         for edit in edits.into_iter().rev() {
-            self.text
-                .replace_range(edit.range.start..edit.range.end, &edit.text);
+            text.replace_range(edit.range.start..edit.range.end, &edit.text);
         }
 
         self.rebuild_line_index();
@@ -178,9 +177,15 @@ impl TextBuffer {
             TextRange::new(edit.range.start, edit.range.start + edit.text.len()),
             removed,
         );
+        let shared = (Arc::strong_count(&self.text) > 1).then(|| self.text.clone());
         self.replace_validated(edit);
         if let Err(error) = selection.validate_for_buffer(self) {
-            self.replace_validated(&inverse);
+            if let Some(original) = shared {
+                self.text = original;
+                self.line_index.replace(&inverse);
+            } else {
+                self.replace_validated(&inverse);
+            }
             return Err(error);
         }
         Ok(inverse)
@@ -190,14 +195,23 @@ impl TextBuffer {
     // Such a boundary is valid UTF-8 but cannot be selected by the user.
     pub(crate) fn replace_validated(&mut self, edit: &TextEdit) {
         self.line_index.replace(edit);
-        // Bound spare capacity for large documents while amortizing typing.
-        let growth = edit.text.len().saturating_sub(edit.range.len());
-        if growth > self.text.capacity() - self.text.len() {
-            self.text
-                .reserve_exact(growth.max(self.text.len().min(64 * 1024)));
+        if let Some(text) = Arc::get_mut(&mut self.text) {
+            // Keep growth bounded without reallocating for each keystroke.
+            let growth = edit.text.len().saturating_sub(edit.range.len());
+            if growth > text.capacity() - text.len() {
+                text.reserve_exact(growth.max(text.len().min(64 * 1024)));
+            }
+            text.replace_range(edit.range.start..edit.range.end, &edit.text);
+        } else {
+            // A saved baseline or another reader needs the original bytes.
+            // Copy each side once, directly to its position after the edit.
+            let len = self.len() - edit.range.len() + edit.text.len();
+            let mut next = String::with_capacity(len + len.min(4096));
+            next.push_str(&self.text[..edit.range.start]);
+            next.push_str(&edit.text);
+            next.push_str(&self.text[edit.range.end..]);
+            self.text = Arc::new(next);
         }
-        self.text
-            .replace_range(edit.range.start..edit.range.end, &edit.text);
     }
 
     pub fn validate_range(&self, range: TextRange) -> Result<(), EditError> {
@@ -205,7 +219,7 @@ impl TextBuffer {
     }
 
     pub fn replace_all(&mut self, text: impl Into<String>) {
-        self.text = text.into();
+        self.text = Arc::new(text.into());
         self.rebuild_line_index();
     }
 
