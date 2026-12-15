@@ -46,6 +46,10 @@ impl Row {
         matches!(self.block, Block::Normal(_) | Block::Table { .. })
     }
 
+    pub(super) fn can_format_line(&self) -> bool {
+        matches!(self.block, Block::Normal(kind) if kind != MarkdownLine::HorizontalRule)
+    }
+
     pub(super) fn kind(&self) -> MarkdownLine {
         let first = self.offset == 0;
         match self.block {

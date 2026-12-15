@@ -201,6 +201,9 @@ impl Editor {
                 .markdown_index()
                 .marker_autocomplete_edit(&source_range, &text)
             {
+                if range == selection_after && self.source()[range.clone()] == replacement {
+                    return Ok(Update::default());
+                }
                 self.apply_replacement(range, replacement, selection_after)?;
                 return Ok(self.update_since(before));
             }
@@ -1154,6 +1157,56 @@ mod pairing_tests {
                 .replace_text(TextInput::typing(key.to_string()))
                 .unwrap();
         }
+    }
+
+    #[test]
+    fn typed_stars_wrap_the_selected_content_of_each_line() {
+        let source = "skip one  \r\n\r\n- [ ] task\r\n> two\r\n# heading rest";
+        let mut editor = Editor::new(source);
+        let end = source.find(" rest").unwrap();
+        editor.set_selection(TextSelection::new(5, end)).unwrap();
+        type_keys(&mut editor, "**");
+        assert_eq!(
+            editor.source(),
+            "skip **one**  \r\n\r\n- [ ] **task**\r\n> **two**\r\n# **heading** rest"
+        );
+        assert_eq!(editor.selection(), TextSelection::new(5, end + 16));
+        editor.execute(Command::Undo).unwrap();
+        assert_eq!(
+            editor.source(),
+            "skip *one*  \r\n\r\n- [ ] *task*\r\n> *two*\r\n# *heading* rest"
+        );
+        editor.execute(Command::Undo).unwrap();
+        assert_eq!(editor.source(), source);
+        assert_eq!(editor.selection(), TextSelection::new(5, end));
+    }
+
+    #[test]
+    fn multiline_wrapping_leaves_literal_and_structural_rows_alone() {
+        let protected =
+            "~~~md\nexample\n~~~\n<!-- draft -->\n[ref]: file.md\n---\n| a | b |\n| --- | --- |\n";
+        for typed in [false, true] {
+            let source = format!("{protected}one\n\ntwo");
+            let mut editor = Editor::new(&source);
+            editor
+                .set_selection(TextSelection::new(0, source.len()))
+                .unwrap();
+            if typed {
+                editor.replace_text(TextInput::typing("**")).unwrap();
+            } else {
+                editor.execute(Command::ToggleStrong).unwrap();
+            }
+            assert_eq!(editor.source(), format!("{protected}**one**\n\n**two**"));
+            editor.execute(Command::Undo).unwrap();
+            assert_eq!(editor.source(), source);
+        }
+        let mut editor = Editor::new(protected);
+        editor
+            .set_selection(TextSelection::new(0, protected.len()))
+            .unwrap();
+        editor.replace_text(TextInput::typing("*")).unwrap();
+        assert_eq!(editor.source(), protected);
+        assert!(!editor.document.can_undo());
     }
 
     #[test]

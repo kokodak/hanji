@@ -201,6 +201,34 @@ impl MarkdownIndex {
         rows.unwrap_or_default().filter_map(|i| self.line(i))
     }
 
+    pub(crate) fn formatting_ranges(
+        &self,
+        selection: TextRange,
+    ) -> Result<impl Iterator<Item = TextRange> + '_, hanji_core::EditError> {
+        let document = self.snapshot.borrow_owner();
+        let first = document.line_index_at_offset(selection.start)?;
+        let last = document.line_index_at_offset(selection.end)?;
+        let rows = self.snapshot.with_dependent(|_, cache| &cache.index.rows);
+        Ok((first..=last).filter_map(move |i| {
+            if !rows.get(i)?.can_format_line() {
+                return None;
+            }
+            let line = self.line(i)?;
+            let start = selection
+                .start
+                .max(line.marker_range.map_or(line.range.start, |m| m.end));
+            let end = selection.end.min(line.range.end);
+            let text = document.text().get(start..end)?;
+            if text.trim().is_empty() {
+                return None;
+            }
+            Some(TextRange::new(
+                start + text.len() - text.trim_start().len(),
+                start + text.trim_end().len(),
+            ))
+        }))
+    }
+
     fn marker_source(&self, offset: usize) -> Option<&str> {
         self.snapshot.with_dependent(|document, cache| {
             let i = document.line_index_at_offset(offset).ok()?;
@@ -215,6 +243,25 @@ impl MarkdownIndex {
         range: &Range<usize>,
         new_text: &str,
     ) -> Option<(Range<usize>, String, Range<usize>)> {
+        let text = self.snapshot.borrow_owner().text();
+        if !range.is_empty()
+            && matches!(new_text, "*" | "**" | "***" | "`" | "``" | "~" | "~~")
+            && text.get(range.clone())?.contains('\n')
+        {
+            let selection = TextRange::new(range.start, range.end);
+            let mut wrapped = String::with_capacity(range.len());
+            let mut cursor = range.start;
+            for part in self.formatting_ranges(selection).ok()? {
+                wrapped.push_str(&text[cursor..part.start]);
+                wrapped.push_str(new_text);
+                wrapped.push_str(&text[part.start..part.end]);
+                wrapped.push_str(new_text);
+                cursor = part.end;
+            }
+            wrapped.push_str(&text[cursor..range.end]);
+            let end = range.start + wrapped.len();
+            return Some((range.clone(), wrapped, range.start..end));
+        }
         crate::editing::marker_autocomplete_edit_in_row(
             self.marker_source(range.start)?,
             range,

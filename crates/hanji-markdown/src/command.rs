@@ -177,36 +177,8 @@ fn format_lines(
     marker: &str,
     index: &MarkdownIndex,
 ) -> Result<bool, MarkdownCommandError> {
-    use crate::MarkdownLine;
-    let first = document.line_index_at_offset(selection.start)?;
-    let last = document.line_index_at_offset(selection.end)?;
     let mut targets = Vec::new();
-    for line in (first..=last).filter_map(|i| index.line(i)) {
-        if line.range.end <= selection.start
-            || line.range.start >= selection.end
-            || matches!(
-                line.kind,
-                MarkdownLine::CodeBlock { .. }
-                    | MarkdownLine::HorizontalRule
-                    | MarkdownLine::Table { .. }
-            )
-        {
-            continue;
-        }
-        let start = selection
-            .start
-            .max(line.marker_range.map_or(line.range.start, |m| m.end));
-        let end = selection.end.min(line.range.end);
-        let Some(text) = document.text().get(start..end) else {
-            continue;
-        };
-        if text.trim().is_empty() {
-            continue;
-        }
-        let range = TextRange::new(
-            start + text.len() - text.trim_start().len(),
-            start + text.trim_end().len(),
-        );
+    for range in index.formatting_ranges(selection)? {
         let text = &document.text()[range.start..range.end];
         let inner = text
             .strip_prefix(marker)
