@@ -32,10 +32,14 @@ impl DocumentSession {
 
     pub fn new(path: impl Into<PathBuf>, text: impl Into<String>) -> Self {
         let text = text.into();
+        // Leave room for typing in the existing editable copy. Keep the disk
+        // baseline exact and bound the extra space to 4 KiB per session.
+        let mut editable = String::with_capacity(text.len() + text.len().min(4096));
+        editable.push_str(&text);
 
         Self {
             path: path.into(),
-            editor: Editor::new(text.clone()),
+            editor: Editor::new(editable),
             saved_text: text,
             on_disk: false,
             revision: 0,
@@ -258,6 +262,29 @@ fn sync_directory(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_typing_run_reuses_the_opened_buffer_and_preserves_the_baseline() {
+        let directory = TestDirectory::new("first-edit");
+        let path = directory.path().join("note.md");
+        let text = "text\n".repeat(20_000);
+        fs::write(&path, &text).unwrap();
+        let mut session = DocumentSession::open(&path).unwrap();
+        let storage = session.editor().source().as_ptr();
+        session
+            .set_selection(TextSelection::caret(text.len() / 2))
+            .unwrap();
+        for _ in 0..20 {
+            session.editor().projection_index().line(10_000).unwrap();
+            session.replace_text(TextInput::typing("x")).unwrap();
+            assert_eq!(session.editor().source().as_ptr(), storage);
+        }
+        assert!(session.is_dirty());
+        assert!(!session.disk_changed().unwrap());
+        session.execute(Command::Undo).unwrap();
+        assert!(!session.is_dirty());
+        assert_eq!(session.editor().source(), text);
+    }
 
     #[test]
     fn imported_images_are_distinct_sibling_files() {
