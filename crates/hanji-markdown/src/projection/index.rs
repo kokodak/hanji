@@ -6,25 +6,28 @@ use std::sync::OnceLock;
 
 struct Index<'a> {
     document: &'a Document,
-    blocks: blocks::BlockIndex,
+    // Source mode has no Markdown blocks. All its rows share one literal descriptor.
+    blocks: Option<blocks::BlockIndex>,
     definitions: HashMap<String, ReferenceTarget<'a>>,
 }
 
 impl<'a> Index<'a> {
-    fn new(document: &'a Document, blocks: blocks::BlockIndex) -> Self {
+    fn new(document: &'a Document, blocks: Option<blocks::BlockIndex>) -> Self {
         // Targets borrow the new text, even when the definition itself did not change.
         let mut definitions = HashMap::new();
-        for &i in &blocks.definitions {
-            let (key, destination) = blocks.rows[i]
-                .definition(document, i)
-                .expect("indexed definition");
-            let start = destination.as_ptr().addr() - document.text().as_ptr().addr();
-            definitions
-                .entry(reference_key(key))
-                .or_insert(ReferenceTarget {
-                    text: destination,
-                    range: TextRange::new(start, start + destination.len()),
-                });
+        if let Some(blocks) = &blocks {
+            for &i in &blocks.definitions {
+                let (key, destination) = blocks.rows[i]
+                    .definition(document, i)
+                    .expect("indexed definition");
+                let start = destination.as_ptr().addr() - document.text().as_ptr().addr();
+                definitions
+                    .entry(reference_key(key))
+                    .or_insert(ReferenceTarget {
+                        text: destination,
+                        range: TextRange::new(start, start + destination.len()),
+                    });
+            }
         }
         Self {
             document,
@@ -33,12 +36,17 @@ impl<'a> Index<'a> {
         }
     }
 
+    fn row(&self, i: usize) -> Option<&blocks::Row> {
+        match &self.blocks {
+            Some(blocks) => blocks.rows.get(i),
+            None => (i < self.document.line_count()).then_some(&blocks::Row::LITERAL),
+        }
+    }
+
     fn project(&self, i: usize) -> ProjectedLine<'a> {
-        let mut line = self.blocks.rows[i].project(self.document, i);
-        if !self.definitions.is_empty()
-            && self.blocks.rows[i].can_reference()
-            && line.source.contains('[')
-        {
+        let row = self.row(i).expect("valid source line");
+        let mut line = row.project(self.document, i);
+        if !self.definitions.is_empty() && row.can_reference() && line.source.contains('[') {
             resolve_references(&mut line, &self.definitions);
         }
         line
@@ -46,8 +54,8 @@ impl<'a> Index<'a> {
 }
 
 pub(super) fn complete(document: &Document) -> MarkdownProjection<'_> {
-    let index = Index::new(document, blocks::index(document));
-    let lines = (0..index.blocks.rows.len())
+    let index = Index::new(document, Some(blocks::index(document)));
+    let lines = (0..document.line_count())
         .map(|i| index.project(i))
         .collect();
     MarkdownProjection { lines }
@@ -64,8 +72,8 @@ struct Cache<'a> {
 }
 
 impl<'a> Cache<'a> {
-    fn new(document: &'a Document, blocks: blocks::BlockIndex) -> Self {
-        let pages = (0..blocks.rows.len().div_ceil(PAGE_LINES))
+    fn new(document: &'a Document, blocks: Option<blocks::BlockIndex>) -> Self {
+        let pages = (0..document.line_count().div_ceil(PAGE_LINES))
             .map(|_| OnceLock::new())
             .collect();
         Self {
@@ -79,7 +87,7 @@ impl<'a> Cache<'a> {
         if let Some(full) = self.full.get() {
             return full.line(i);
         }
-        if i >= self.index.blocks.rows.len() {
+        if i >= self.index.document.line_count() {
             return None;
         }
         let page = self.pages[i / PAGE_LINES]
@@ -89,7 +97,7 @@ impl<'a> Cache<'a> {
 
     fn complete(&self) -> &MarkdownProjection<'a> {
         self.full.get_or_init(|| {
-            let lines = (0..self.index.blocks.rows.len())
+            let lines = (0..self.index.document.line_count())
                 .map(|i| {
                     self.pages[i / PAGE_LINES]
                         .get()
@@ -114,7 +122,6 @@ self_cell::self_cell!(
 
 pub struct MarkdownIndex {
     snapshot: Snapshot,
-    source_mode: bool,
 }
 
 impl std::fmt::Debug for MarkdownIndex {
@@ -127,24 +134,21 @@ impl std::fmt::Debug for MarkdownIndex {
 
 impl MarkdownIndex {
     pub fn new(document: &Document, source_mode: bool) -> Self {
-        let blocks = if source_mode {
-            blocks::BlockIndex::literal(document.line_count())
-        } else {
-            blocks::index(document)
-        };
-        Self::from_blocks(document, blocks, source_mode)
+        Self::from_blocks(document, (!source_mode).then(|| blocks::index(document)))
     }
 
-    fn from_blocks(document: &Document, blocks: blocks::BlockIndex, source_mode: bool) -> Self {
+    fn from_blocks(document: &Document, blocks: Option<blocks::BlockIndex>) -> Self {
         let snapshot = Snapshot::new(document.snapshot(), |owner| Cache::new(owner, blocks));
-        Self {
-            snapshot,
-            source_mode,
-        }
+        Self { snapshot }
+    }
+
+    fn blocks(&self) -> Option<&blocks::BlockIndex> {
+        self.snapshot
+            .with_dependent(|_, cache| cache.index.blocks.as_ref())
     }
 
     pub(crate) fn matches_markdown(&self, document: &Document) -> bool {
-        !self.source_mode && self.snapshot.borrow_owner().same_text(document)
+        self.blocks().is_some() && self.snapshot.borrow_owner().same_text(document)
     }
 
     /// Reuse unchanged block metadata. Borrowed inline results and reference
@@ -153,16 +157,12 @@ impl MarkdownIndex {
         if self.snapshot.borrow_owner().same_text(document) {
             return;
         }
-        if self.source_mode {
-            *self = Self::new(document, true);
-            return;
-        }
         let blocks = self.snapshot.with_dependent_mut(|previous, cache| {
-            let mut blocks = std::mem::take(&mut cache.index.blocks);
+            let mut blocks = cache.index.blocks.take()?;
             blocks::repair(previous, &mut blocks, document);
-            blocks
+            Some(blocks)
         });
-        *self = Self::from_blocks(document, blocks, false);
+        *self = Self::from_blocks(document, blocks);
     }
 
     pub fn line_count(&self) -> usize {
@@ -171,7 +171,7 @@ impl MarkdownIndex {
 
     pub fn line_kind(&self, index: usize) -> Option<MarkdownLine> {
         self.snapshot
-            .with_dependent(|_, cache| cache.index.blocks.rows.get(index).map(blocks::Row::kind))
+            .with_dependent(|_, cache| cache.index.row(index).map(blocks::Row::kind))
     }
 
     pub fn line(&self, index: usize) -> Option<&ProjectedLine<'_>> {
@@ -179,10 +179,10 @@ impl MarkdownIndex {
     }
 
     pub fn heading_lines(&self) -> impl Iterator<Item = &ProjectedLine<'_>> {
-        let rows = self
-            .snapshot
-            .with_dependent(|_, cache| &cache.index.blocks.headings);
-        rows.iter().filter_map(|&i| self.line(i))
+        self.blocks()
+            .into_iter()
+            .flat_map(|b| &b.headings)
+            .filter_map(|&i| self.line(i))
     }
 
     pub fn line_at_offset(&self, offset: usize) -> Option<&ProjectedLine<'_>> {
@@ -198,7 +198,7 @@ impl MarkdownIndex {
     pub fn table_lines(&self, offset: usize) -> impl Iterator<Item = &ProjectedLine<'_>> {
         let rows = self.snapshot.with_dependent(|document, cache| {
             let i = document.line_index_at_offset(offset).ok()?;
-            cache.index.blocks.rows.get(i)?.table_rows(i)
+            cache.index.row(i)?.table_rows(i)
         });
         rows.unwrap_or_default().filter_map(|i| self.line(i))
     }
@@ -210,11 +210,9 @@ impl MarkdownIndex {
         let document = self.snapshot.borrow_owner();
         let first = document.line_index_at_offset(selection.start)?;
         let last = document.line_index_at_offset(selection.end)?;
-        let rows = self
-            .snapshot
-            .with_dependent(|_, cache| &cache.index.blocks.rows);
+        let blocks = self.blocks();
         Ok((first..=last).filter_map(move |i| {
-            if !rows.get(i)?.can_format_line() {
+            if !blocks?.rows.get(i)?.can_format_line() {
                 return None;
             }
             let line = self.line(i)?;
@@ -236,7 +234,7 @@ impl MarkdownIndex {
     fn marker_source(&self, offset: usize) -> Option<&str> {
         self.snapshot.with_dependent(|document, cache| {
             let i = document.line_index_at_offset(offset).ok()?;
-            let row = cache.index.blocks.rows.get(i)?;
+            let row = cache.index.row(i)?;
             row.allows_markers(document_line(document, i).1)
                 .then_some(document.text())
         })
@@ -317,10 +315,10 @@ impl MarkdownIndex {
     }
 
     pub fn image_lines(&self) -> impl Iterator<Item = &ProjectedLine<'_>> {
-        let rows = self
-            .snapshot
-            .with_dependent(|_, cache| &cache.index.blocks.images);
-        rows.iter().filter_map(|&i| self.line(i))
+        self.blocks()
+            .into_iter()
+            .flat_map(|b| &b.images)
+            .filter_map(|&i| self.line(i))
     }
 
     pub fn complete(&self) -> &MarkdownProjection<'_> {
@@ -343,6 +341,33 @@ mod tests {
                 .filter(|cell| cell.get().is_some())
                 .count()
         })
+    }
+
+    #[test]
+    fn source_mode_needs_no_block_rows_even_after_line_count_changes() {
+        let mut doc = Document::new("# title\n![x](x.png)\n".repeat(PAGE_LINES));
+        let mut index = MarkdownIndex::new(&doc, true);
+        let check = |index: &MarkdownIndex, doc: &Document| {
+            assert!(index.blocks().is_none());
+            assert_eq!(
+                index.line_kind(doc.line_count() - 1),
+                Some(MarkdownLine::Paragraph)
+            );
+            assert_eq!(index.line_kind(doc.line_count()), None);
+            assert!(index.line(doc.line_count()).is_none());
+            assert_eq!(index.heading_lines().count(), 0);
+            assert_eq!(index.image_lines().count(), 0);
+            assert_eq!(
+                index.line(0).unwrap().source,
+                doc.text().lines().next().unwrap()
+            );
+            assert_eq!(index.complete(), &project_source(doc));
+        };
+        check(&index, &doc);
+        doc.apply(hanji_core::Transaction::insert(0, "new\n"))
+            .unwrap();
+        index.update(&doc);
+        check(&index, &doc);
     }
 
     #[test]
@@ -516,7 +541,11 @@ mod tests {
             let document = Document::new(lines.join("\n"));
             index.update(&document);
             index.snapshot.with_dependent(|_, cache| {
-                assert_eq!(cache.index.blocks, blocks::index(&document), "step {step}");
+                assert_eq!(
+                    cache.index.blocks,
+                    Some(blocks::index(&document)),
+                    "step {step}"
+                );
             });
             let expected = project_document(&document);
             assert_eq!(index.line_count(), expected.lines().len());

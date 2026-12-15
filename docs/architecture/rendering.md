@@ -16,7 +16,7 @@ UTF-8 Markdown source
     -> paint
 ```
 
-`Editor::projection_index()` shares an immutable text snapshot across image discovery, layout, hit testing, and painting. The snapshot holds no undo history. The [block index](../../crates/hanji-markdown/src/projection/blocks.rs) records relative row positions within tables, fences, and comments. The [line cache](../../crates/hanji-markdown/src/projection/index.rs) allocates slots in pages of 128 lines on demand. It parses inline syntax only for requested rows. A selection change reuses those results. A mode switch discards the current index.
+`Editor::projection_index()` shares an immutable text snapshot across image discovery, layout, hit testing, and painting. The snapshot holds no undo history. The [block index](../../crates/hanji-markdown/src/projection/blocks.rs) records relative row positions within tables, fences, and comments. The [line cache](../../crates/hanji-markdown/src/projection/index.rs) allocates slots in pages of 128 lines on demand. It parses inline syntax only for requested rows. A selection change reuses those results. Source mode shares one literal row descriptor across all lines and skips the block index. A mode switch discards the current index.
 
 ## Changes to the source
 

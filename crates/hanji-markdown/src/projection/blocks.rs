@@ -20,13 +20,11 @@ pub(super) struct Row {
 }
 
 impl Row {
-    pub(super) fn literal() -> Self {
-        Self {
-            block: Block::Literal,
-            offset: 0,
-            count: 1,
-        }
-    }
+    pub(super) const LITERAL: Self = Self {
+        block: Block::Literal,
+        offset: 0,
+        count: 1,
+    };
 
     pub(super) fn table_rows(&self, i: usize) -> Option<std::ops::Range<usize>> {
         if !matches!(self.block, Block::Table { .. }) {
@@ -129,13 +127,6 @@ pub(super) struct BlockIndex {
 }
 
 impl BlockIndex {
-    pub(super) fn literal(count: usize) -> Self {
-        Self {
-            rows: vec![Row::literal(); count],
-            ..Self::default()
-        }
-    }
-
     fn append_block(&mut self, document: &Document, start: usize) {
         let (block, count) = read_block(document, start);
         match block {
