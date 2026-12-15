@@ -13,6 +13,7 @@ mod navigation;
 mod persistence;
 mod renderer;
 mod session;
+mod sidebar;
 mod snapshot;
 mod syntax;
 mod tables;
@@ -513,6 +514,8 @@ struct Hanji {
     files: files::Files,
     file_browser_visible: bool,
     file_browser_width: f32,
+    sidebar_preference: f32,
+    sidebar_resize: Option<sidebar::Resize>,
     files_toggle_progress: f32,
     file_browser_animation_generation: u64,
     hovered_link_url: Option<String>,
@@ -539,6 +542,8 @@ impl Hanji {
         cx.observe_window_activation(window, |editor, window, cx| {
             if window.is_window_active() {
                 editor.refresh_files(cx);
+            } else {
+                editor.cancel_sidebar_resize(cx);
             }
         })
         .detach();
@@ -564,6 +569,8 @@ impl Hanji {
             files,
             file_browser_visible: false,
             file_browser_width: 0.0,
+            sidebar_preference: FILE_BROWSER_WIDTH,
+            sidebar_resize: None,
             files_toggle_progress: 0.0,
             file_browser_animation_generation: 0,
             hovered_link_url: None,
@@ -868,7 +875,9 @@ impl Hanji {
     ) {
         // Only the final frame sets the exact target width. Ignore repeated
         // clicks and shortcuts instead of queuing a second transition.
-        if self.file_browser_width != self.target_file_browser_width() {
+        if self.sidebar_resize.is_some()
+            || self.file_browser_width != self.target_file_browser_width()
+        {
             return;
         }
         if self.file_browser_visible {
@@ -2145,7 +2154,7 @@ impl Hanji {
 
     fn target_file_browser_width(&self) -> f32 {
         if self.file_browser_visible {
-            FILE_BROWSER_WIDTH
+            self.sidebar_preference
         } else {
             0.0
         }
@@ -2252,16 +2261,20 @@ impl Hanji {
             )
     }
 
-    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_sidebar(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let panel = div()
             .flex()
             .flex_col()
             .flex_shrink_0()
-            .w(px(FILE_BROWSER_WIDTH))
+            .w(px(width))
             .h_full()
             .min_h(px(0.))
             .border_r_1()
-            .border_color(rgb(APP_DIVIDER_COLOR))
+            .border_color(rgb(if self.sidebar_resize.is_some() {
+                MARKDOWN_MARKER_COLOR
+            } else {
+                APP_DIVIDER_COLOR
+            }))
             .p_4()
             .font_family("Menlo")
             .text_size(px(13.))
@@ -2272,7 +2285,9 @@ impl Hanji {
         div()
             .flex()
             .flex_shrink_0()
-            .w(px(self.file_browser_width.clamp(0., FILE_BROWSER_WIDTH)))
+            .w(px(width
+                * (self.file_browser_width / self.sidebar_preference)
+                    .clamp(0., 1.)))
             .h_full()
             .overflow_hidden()
             .child(panel)
@@ -2432,7 +2447,7 @@ impl Focusable for Hanji {
 }
 
 impl Render for Hanji {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let last_edited_label: SharedString = format_last_edited_time(self.last_edited_at).into();
         let editor_cursor =
             if self.image_resize.is_some() || matches!(self.hovered_image, Some((_, true))) {
@@ -2442,10 +2457,11 @@ impl Render for Hanji {
             } else {
                 editor_cursor_style(self.hovered_link_url.is_some())
             };
-        let mut body = div().flex().flex_1().min_h(px(0.0)).w_full();
+        let mut body = div().relative().flex().flex_1().min_h(px(0.0)).w_full();
+        let sidebar_width = self.sidebar_width(window);
 
         if self.file_browser_visible || self.file_browser_width > FILE_BROWSER_ANIMATION_EPSILON {
-            body = body.child(self.render_sidebar(cx));
+            body = body.child(self.render_sidebar(sidebar_width, cx));
         }
 
         if self.welcome_visible {
@@ -2492,7 +2508,12 @@ impl Render for Hanji {
             );
         }
 
+        if self.file_browser_visible && self.file_browser_width == self.sidebar_preference {
+            body = body.child(self.sidebar_grip(sidebar_width, cx));
+        }
+
         div()
+            .relative()
             .track_focus(&self.focus_handle(cx))
             .key_context("HanjiEditor")
             .on_action(cx.listener(Self::backspace))
@@ -2609,6 +2630,9 @@ impl Render for Hanji {
                 root.child(self.render_search(cx))
             })
             .child(body)
+            .when(self.sidebar_resize.is_some(), |root| {
+                root.child(self.sidebar_drag_surface(cx))
+            })
     }
 }
 

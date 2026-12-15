@@ -103,7 +103,7 @@ impl Hanji {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.dismiss_file_filter(window, cx) {
+        if self.cancel_sidebar_resize(cx) || self.dismiss_file_filter(window, cx) {
             return;
         }
         if self.image_resize.take().is_some() {

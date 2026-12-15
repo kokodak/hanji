@@ -345,6 +345,46 @@ fn nested_folders_toggle_independently_and_search_reveals_the_selected_path(
 }
 
 #[gpui::test]
+fn divider_drag_is_bounded_cancelable_and_survives_toggling_files(cx: &mut TestAppContext) {
+    let (view, cx) = editor_window(cx, "Body");
+    let duration = Duration::from_millis(FILE_BROWSER_ANIMATION_DURATION_MS);
+    let toggle = |cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes("cmd-shift-e");
+        cx.background_executor.advance_clock(duration);
+    };
+    toggle(cx);
+    let grip = |cx: &mut VisualTestContext| cx.debug_bounds("sidebar-divider").unwrap().center();
+    let start = grip(cx);
+    let end = start + point(px(90.), px(12.));
+    cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(end, MouseButton::Left, Default::default());
+    assert_eq!(grip(cx).x, end.x);
+    cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
+    toggle(cx);
+    toggle(cx);
+    assert_eq!(grip(cx).x, end.x);
+    cx.simulate_mouse_down(end, MouseButton::Left, Default::default());
+    let narrow = point(px(15.), end.y);
+    cx.simulate_mouse_move(narrow, MouseButton::Left, Default::default());
+    assert_eq!(grip(cx).x, px(167.5));
+    cx.simulate_keystrokes("escape");
+    cx.simulate_mouse_up(narrow, MouseButton::Left, Default::default());
+    assert_eq!(grip(cx).x, end.x);
+    let width = cx.update(|window, _| window.viewport_size().width);
+    let wide = point(width - px(1.), end.y);
+    cx.simulate_mouse_down(end, MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(wide, MouseButton::Left, Default::default());
+    cx.simulate_mouse_up(wide, MouseButton::Left, Default::default());
+    assert!(grip(cx).x <= width - px(300.));
+    view.update(cx, |editor, _| {
+        assert!(editor.sidebar_resize.is_none());
+        assert_eq!(editor.file_browser_width, editor.sidebar_preference);
+        assert_eq!(editor.session.editor().selection().head(), 0);
+        assert!(!editor.session.is_dirty());
+    });
+}
+
+#[gpui::test]
 fn files_toggle_wraps_as_one_line_and_ignores_input_until_it_settles(cx: &mut TestAppContext) {
     let (view, cx) = editor_window(cx, "# Title\n\nSome text");
     let link = cx.debug_bounds("files-toggle").unwrap();
